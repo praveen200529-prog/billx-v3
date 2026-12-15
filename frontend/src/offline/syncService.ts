@@ -1,0 +1,107 @@
+import { api } from '../api/client';
+import { offlineDb, OfflineEntityType, OfflineMutationRecord } from './db';
+
+function makeUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sync-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+export async function queueOfflineMutation(
+  projectId: string,
+  entityType: OfflineEntityType,
+  payload: Record<string, unknown>
+): Promise<OfflineMutationRecord> {
+  const record: OfflineMutationRecord = {
+    clientSyncId: String(payload.clientSyncId || makeUuid()),
+    projectId,
+    entityType,
+    clientUpdatedAt: new Date().toISOString(),
+    payload,
+    status: 'PENDING',
+  };
+  await offlineDb.mutations.put(record);
+  return record;
+}
+
+export async function listQueuedMutations(projectId?: string): Promise<OfflineMutationRecord[]> {
+  if (projectId) {
+    return offlineDb.mutations.where('projectId').equals(projectId).toArray();
+  }
+  return offlineDb.mutations.toArray();
+}
+
+export async function flushOfflineQueue(projectId: string): Promise<{
+  appliedCount: number;
+  deduplicatedCount: number;
+  conflictCount: number;
+}> {
+  const pending = await offlineDb.mutations
+    .where({ projectId, status: 'PENDING' })
+    .toArray();
+
+  if (pending.length === 0) {
+    return { appliedCount: 0, deduplicatedCount: 0, conflictCount: 0 };
+  }
+
+  const res = await api.post(`/sync/projects/${projectId}/batch`, {
+    mutations: pending.map((m) => ({
+      clientSyncId: m.clientSyncId,
+      entityType: m.entityType,
+      clientUpdatedAt: m.clientUpdatedAt,
+      payload: m.payload,
+    })),
+  });
+
+  const { applied = [], deduplicated = [], conflicts = [] } = res.data || {};
+  for (const a of applied as Array<{ clientSyncId: string }>) {
+    await offlineDb.mutations.delete(a.clientSyncId);
+  }
+  for (const d of deduplicated as Array<{ clientSyncId: string }>) {
+    await offlineDb.mutations.delete(d.clientSyncId);
+  }
+  for (const c of conflicts as Array<{
+    clientSyncId: string;
+    reason: string;
+    serverRecord: unknown;
+  }>) {
+    await offlineDb.mutations.update(c.clientSyncId, {
+      status: 'CONFLICT',
+      conflictReason: c.reason,
+      serverRecord: c.serverRecord,
+    });
+  }
+
+  return {
+    appliedCount: applied.length,
+    deduplicatedCount: deduplicated.length,
+    conflictCount: conflicts.length,
+  };
+}
+
+export async function resolveConflictMutation(
+  clientSyncId: string,
+  resolution: 'CLIENT_WINS' | 'SERVER_WINS'
+): Promise<void> {
+  const rec = await offlineDb.mutations.get(clientSyncId);
+  if (!rec) return;
+
+  if (resolution === 'SERVER_WINS') {
+    await offlineDb.mutations.delete(clientSyncId);
+    return;
+  }
+
+  await api.post(`/sync/projects/${rec.projectId}/batch`, {
+    mutations: [
+      {
+        clientSyncId: rec.clientSyncId,
+        entityType: rec.entityType,
+        clientUpdatedAt: new Date().toISOString(),
+        conflictResolution: 'CLIENT_WINS',
+        payload: rec.payload,
+      },
+    ],
+  });
+  await offlineDb.mutations.delete(clientSyncId);
+}

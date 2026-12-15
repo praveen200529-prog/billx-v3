@@ -1,0 +1,284 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { ReportStatus, StockMovementType } from '@prisma/client';
+import { prisma } from '../../config/prisma';
+import { authenticate } from '../../middleware/authenticate';
+import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { recordAuditLog } from '../../middleware/audit';
+import { validate } from '../../middleware/validate';
+import { PERMISSIONS } from '../auth/permissions';
+import { PREDEFINED_SITE_PHRASES } from '../site-reports/siteReports.routes';
+import { normalizeLedgerDelta } from '../inventory/inventoryLedger';
+
+const router = Router();
+
+const syncMutationSchema = z.object({
+  clientSyncId: z.string().min(4).max(100),
+  entityType: z.enum(['DSR', 'MEASUREMENT', 'STOCK_MOVEMENT', 'MANPOWER_LOG', 'EQUIPMENT_LOG']),
+  clientUpdatedAt: z.string().optional(),
+  conflictResolution: z.enum(['CLIENT_WINS', 'SERVER_WINS']).optional(),
+  payload: z.record(z.unknown()),
+});
+
+const batchSyncSchema = z.object({
+  mutations: z.array(syncMutationSchema).min(1).max(100),
+});
+
+// GET /api/sync/projects/:projectId/bootstrap
+router.get(
+  '/projects/:projectId/bootstrap',
+  authenticate,
+  authorize(PERMISSIONS.OFFLINE_SYNC),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const [project, boqItems, materials, equipment, workerRoles] = await Promise.all([
+      prisma.project.findUnique({ where: { id: projectId } }),
+      prisma.boqItem.findMany({
+        where: { projectId, version: { isActive: true } },
+        select: { id: true, itemCode: true, description: true, unit: true, unitRate: true },
+        orderBy: { itemNo: 'asc' },
+      }),
+      prisma.material.findMany({
+        where: { projectId },
+        select: { id: true, code: true, name: true, nameTa: true, unit: true, standardRate: true },
+      }),
+      prisma.equipment.findMany({
+        where: { projectId },
+        select: { id: true, assetCode: true, name: true, hourlyRate: true },
+      }),
+      prisma.workerRole.findMany({
+        where: { projectId },
+        select: { id: true, name: true, nameTa: true, dailyWageRate: true },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      syncedAt: new Date().toISOString(),
+      data: {
+        project,
+        boqItems,
+        materials,
+        equipment,
+        workerRoles,
+        phrases: PREDEFINED_SITE_PHRASES,
+      },
+    });
+  }
+);
+
+// POST /api/sync/projects/:projectId/batch
+router.post(
+  '/projects/:projectId/batch',
+  authenticate,
+  authorize(PERMISSIONS.OFFLINE_SYNC),
+  requireProjectScope('projectId'),
+  validate({ body: batchSyncSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof batchSyncSchema>;
+
+    const applied: Array<{ clientSyncId: string; id: string }> = [];
+    const deduplicated: Array<{ clientSyncId: string; id: string }> = [];
+    const conflicts: Array<{
+      clientSyncId: string;
+      entityType: string;
+      reason: string;
+      serverRecord: unknown;
+      clientPayload: unknown;
+    }> = [];
+    const errors: Array<{ clientSyncId: string; error: string }> = [];
+
+    for (const m of body.mutations) {
+      try {
+        if (m.entityType === 'DSR') {
+          const existing = await prisma.dailySiteReport.findUnique({
+            where: { clientSyncId: m.clientSyncId },
+          });
+          if (existing) {
+            const clientTime = m.clientUpdatedAt ? new Date(m.clientUpdatedAt).getTime() : 0;
+            const serverTime = new Date(existing.updatedAt).getTime();
+            if (
+              m.conflictResolution !== 'CLIENT_WINS' &&
+              clientTime > 0 &&
+              serverTime > clientTime
+            ) {
+              conflicts.push({
+                clientSyncId: m.clientSyncId,
+                entityType: 'DSR',
+                reason: 'Server record was updated more recently by another user.',
+                serverRecord: existing,
+                clientPayload: m.payload,
+              });
+            } else if (m.conflictResolution === 'CLIENT_WINS') {
+              const p = m.payload as Record<string, unknown>;
+              const updated = await prisma.dailySiteReport.update({
+                where: { id: existing.id },
+                data: {
+                  weather: (p.weather as string) || existing.weather,
+                  summaryEn: (p.summaryEn as string) || existing.summaryEn,
+                  summaryTa: (p.summaryTa as string) || existing.summaryTa,
+                  clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
+                },
+              });
+              applied.push({ clientSyncId: m.clientSyncId, id: updated.id });
+            } else {
+              deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
+            }
+            continue;
+          }
+
+          const p = m.payload as Record<string, unknown>;
+          const created = await prisma.dailySiteReport.create({
+            data: {
+              projectId,
+              reportDate: new Date(String(p.reportDate || new Date().toISOString().slice(0, 10))),
+              weather: (p.weather as string) || null,
+              summaryEn: (p.summaryEn as string) || null,
+              summaryTa: (p.summaryTa as string) || null,
+              predefinedTags: Array.isArray(p.predefinedTags) ? (p.predefinedTags as string[]) : undefined,
+              status: ReportStatus.SUBMITTED,
+              submittedById: req.auth!.userId,
+              clientSyncId: m.clientSyncId,
+              clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
+            },
+          });
+          applied.push({ clientSyncId: m.clientSyncId, id: created.id });
+        } else if (m.entityType === 'MEASUREMENT') {
+          const existing = await prisma.measurementEntry.findUnique({
+            where: { clientSyncId: m.clientSyncId },
+          });
+          if (existing) {
+            deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
+            continue;
+          }
+          const p = m.payload as Record<string, unknown>;
+          const created = await prisma.measurementEntry.create({
+            data: {
+              projectId,
+              boqItemId: String(p.boqItemId),
+              measurementDate: new Date(String(p.measurementDate || new Date().toISOString().slice(0, 10))),
+              rfiNumber: (p.rfiNumber as string) || null,
+              nos: p.nos !== undefined ? Number(p.nos) : null,
+              length: p.length !== undefined ? Number(p.length) : null,
+              breadth: p.breadth !== undefined ? Number(p.breadth) : null,
+              depth: p.depth !== undefined ? Number(p.depth) : null,
+              quantity: Number(p.quantity),
+              createdById: req.auth!.userId,
+              clientSyncId: m.clientSyncId,
+            },
+          });
+          applied.push({ clientSyncId: m.clientSyncId, id: created.id });
+        } else if (m.entityType === 'STOCK_MOVEMENT') {
+          const existing = await prisma.materialStockLedger.findUnique({
+            where: { clientSyncId: m.clientSyncId },
+          });
+          if (existing) {
+            deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
+            continue;
+          }
+          const p = m.payload as Record<string, unknown>;
+          const movementType = String(p.movementType || 'SITE_ISSUE') as StockMovementType;
+          const delta = normalizeLedgerDelta(movementType, Number(p.quantity));
+          const created = await prisma.materialStockLedger.create({
+            data: {
+              projectId,
+              materialId: String(p.materialId),
+              boqItemId: (p.boqItemId as string) || null,
+              movementType,
+              quantityDelta: delta,
+              unitRate: Number(p.unitRate || 0),
+              totalCost: Math.round(Math.abs(delta) * Number(p.unitRate || 0) * 100) / 100,
+              remarks: (p.remarks as string) || 'Synced from offline mobile queue',
+              recordedById: req.auth!.userId,
+              clientSyncId: m.clientSyncId,
+            },
+          });
+          applied.push({ clientSyncId: m.clientSyncId, id: created.id });
+        } else if (m.entityType === 'MANPOWER_LOG') {
+          const existing = await prisma.manpowerLog.findUnique({
+            where: { clientSyncId: m.clientSyncId },
+          });
+          if (existing) {
+            deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
+            continue;
+          }
+          const p = m.payload as Record<string, unknown>;
+          const created = await prisma.manpowerLog.create({
+            data: {
+              projectId,
+              workerRoleId: String(p.workerRoleId),
+              boqItemId: (p.boqItemId as string) || null,
+              logDate: new Date(String(p.logDate || new Date().toISOString().slice(0, 10))),
+              workerCount: Number(p.workerCount || 1),
+              hoursWorked: Number(p.hoursWorked || 8),
+              overtimeHours: Number(p.overtimeHours || 0),
+              wageCost: Number(p.wageCost || 0),
+              recordedById: req.auth!.userId,
+              clientSyncId: m.clientSyncId,
+            },
+          });
+          applied.push({ clientSyncId: m.clientSyncId, id: created.id });
+        } else if (m.entityType === 'EQUIPMENT_LOG') {
+          const existing = await prisma.equipmentLog.findUnique({
+            where: { clientSyncId: m.clientSyncId },
+          });
+          if (existing) {
+            deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
+            continue;
+          }
+          const p = m.payload as Record<string, unknown>;
+          const created = await prisma.equipmentLog.create({
+            data: {
+              projectId,
+              equipmentId: String(p.equipmentId),
+              boqItemId: (p.boqItemId as string) || null,
+              logDate: new Date(String(p.logDate || new Date().toISOString().slice(0, 10))),
+              productiveHours: Number(p.productiveHours || 0),
+              idleHours: Number(p.idleHours || 0),
+              downtimeHours: Number(p.downtimeHours || 0),
+              fuelLitres: Number(p.fuelLitres || 0),
+              fuelCost: Number(p.fuelCost || 0),
+              rentalOrOpCost: Number(p.rentalOrOpCost || 0),
+              recordedById: req.auth!.userId,
+              clientSyncId: m.clientSyncId,
+            },
+          });
+          applied.push({ clientSyncId: m.clientSyncId, id: created.id });
+        }
+      } catch (err) {
+        errors.push({
+          clientSyncId: m.clientSyncId,
+          error: err instanceof Error ? err.message : 'Sync processing error',
+        });
+      }
+    }
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'OFFLINE_BATCH_SYNC',
+      resourceType: 'SyncBatch',
+      status: 'SUCCESS',
+      req,
+      metadata: {
+        appliedCount: applied.length,
+        deduplicatedCount: deduplicated.length,
+        conflictsCount: conflicts.length,
+        errorsCount: errors.length,
+      },
+    });
+
+    res.json({
+      success: true,
+      applied,
+      deduplicated,
+      conflicts,
+      errors,
+    });
+  }
+);
+
+export default router;

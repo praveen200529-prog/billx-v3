@@ -1,0 +1,915 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import {
+  PurchaseOrderStatus,
+  RequisitionStatus,
+  StockMovementType,
+} from '@prisma/client';
+import { prisma } from '../../config/prisma';
+import { authenticate } from '../../middleware/authenticate';
+import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { recordAuditLog } from '../../middleware/audit';
+import { validate } from '../../middleware/validate';
+import { PERMISSIONS } from '../auth/permissions';
+import {
+  computeProjectPoolMaterialSummary,
+  computeStockSummary,
+  determineGrnQualityStatus,
+  normalizeLedgerDelta,
+} from './inventoryLedger';
+
+const router = Router();
+
+const vendorSchema = z.object({
+  name: z.string().min(2).max(200),
+  gstNumber: z.string().max(20).optional().nullable(),
+  panNumber: z.string().max(20).optional().nullable(),
+  contactPerson: z.string().max(150).optional().nullable(),
+  phone: z.string().max(20).optional().nullable(),
+  email: z.string().email().optional().nullable().or(z.literal('')),
+  address: z.string().max(500).optional().nullable(),
+});
+
+const materialSchema = z.object({
+  code: z.string().min(1).max(50),
+  name: z.string().min(2).max(200),
+  nameTa: z.string().max(200).optional().nullable(),
+  category: z.string().min(1).max(80),
+  unit: z.string().min(1).max(20),
+  standardRate: z.coerce.number().min(0).default(0),
+  reorderLevel: z.coerce.number().min(0).default(0),
+  boqItemId: z.string().uuid().optional().nullable(),
+  openingStock: z.coerce.number().min(0).default(0),
+});
+
+const rateHistorySchema = z.object({
+  vendorId: z.string().uuid().optional().nullable(),
+  unitRate: z.coerce.number().positive(),
+  effectiveDate: z.string(),
+  sourceRef: z.string().max(100).optional().nullable(),
+  updateStandardRate: z.boolean().default(true),
+});
+
+const requisitionSchema = z.object({
+  reqNumber: z.string().min(2).max(60),
+  boqItemId: z.string().uuid().optional().nullable(),
+  neededByDate: z.string().optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        materialId: z.string().uuid(),
+        quantity: z.coerce.number().positive(),
+        estimatedRate: z.coerce.number().min(0).default(0),
+      })
+    )
+    .min(1),
+});
+
+const poSchema = z.object({
+  poNumber: z.string().min(2).max(60),
+  vendorId: z.string().uuid(),
+  requisitionId: z.string().uuid().optional().nullable(),
+  orderDate: z.string(),
+  expectedDate: z.string().optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        materialId: z.string().uuid(),
+        orderedQty: z.coerce.number().positive(),
+        unitRate: z.coerce.number().min(0),
+      })
+    )
+    .min(1),
+});
+
+const grnSchema = z.object({
+  poId: z.string().uuid().optional().nullable(),
+  vendorId: z.string().uuid(),
+  grnNumber: z.string().min(2).max(60),
+  receivedDate: z.string(),
+  vehicleNo: z.string().max(40).optional().nullable(),
+  challanNo: z.string().max(60).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        materialId: z.string().uuid(),
+        orderedQty: z.coerce.number().min(0).default(0),
+        deliveredQty: z.coerce.number().positive(),
+        acceptedQty: z.coerce.number().min(0),
+        rejectedQty: z.coerce.number().min(0).default(0),
+        unitRate: z.coerce.number().min(0),
+        remarks: z.string().max(300).optional().nullable(),
+      })
+    )
+    .min(1),
+});
+
+const stockMovementSchema = z.object({
+  materialId: z.string().uuid(),
+  boqItemId: z.string().uuid().optional().nullable(),
+  movementType: z.enum(['SITE_RECEIPT', 'SITE_ISSUE', 'RETURN', 'WASTE']),
+  quantity: z.coerce.number().positive(),
+  unitRate: z.coerce.number().min(0).optional(),
+  remarks: z.string().max(300).optional().nullable(),
+  clientSyncId: z.string().max(100).optional().nullable(),
+});
+
+const reconcileSchema = z.object({
+  materialId: z.string().uuid(),
+  physicalCount: z.coerce.number().min(0),
+  remarks: z.string().max(300).optional().nullable(),
+});
+
+// ============================================================
+// VENDORS
+// ============================================================
+
+router.get(
+  '/projects/:projectId/vendors',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const vendors = await prisma.vendor.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { name: 'asc' },
+    });
+    res.json({ success: true, data: vendors });
+  }
+);
+
+router.post(
+  '/projects/:projectId/vendors',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: vendorSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof vendorSchema>;
+    const vendor = await prisma.vendor.create({
+      data: {
+        projectId,
+        name: body.name,
+        gstNumber: body.gstNumber || null,
+        panNumber: body.panNumber || null,
+        contactPerson: body.contactPerson || null,
+        phone: body.phone || null,
+        email: body.email || null,
+        address: body.address || null,
+      },
+    });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'VENDOR_CREATE',
+      resourceType: 'Vendor',
+      resourceId: vendor.id,
+      status: 'SUCCESS',
+      req,
+    });
+    res.status(201).json({ success: true, data: vendor });
+  }
+);
+
+// ============================================================
+// MATERIALS + LIVE STOCK BALANCES + RATE HISTORY
+// ============================================================
+
+router.get(
+  '/projects/:projectId/materials',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const materials = await prisma.material.findMany({
+      where: {
+        OR: [
+          { projectId },
+          {
+            projectId: null,
+            stockLedger: {
+              some: {
+                OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }],
+              },
+            },
+          },
+        ],
+      },
+      orderBy: { code: 'asc' },
+      include: {
+        boqItem: { select: { id: true, itemCode: true, description: true } },
+        stockLedger: {
+          where: {
+            OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }],
+          },
+          select: {
+            id: true,
+            projectId: true,
+            fromProjectId: true,
+            toProjectId: true,
+            movementType: true,
+            quantityDelta: true,
+            unitRate: true,
+            totalCost: true,
+            isReversed: true,
+          },
+        },
+        rateHistory: {
+          orderBy: { effectiveDate: 'desc' },
+          take: 5,
+          include: { vendor: { select: { name: true } } },
+        },
+      },
+    });
+
+    const enriched = materials.map((m) => {
+      const isCompanyPool = m.projectId === null;
+      const poolSummary = computeProjectPoolMaterialSummary(m.stockLedger, projectId);
+      const summary = computeStockSummary(m.stockLedger);
+      const reorderLevel = Number(m.reorderLevel);
+      const currentStock = isCompanyPool ? poolSummary.remainingQty : summary.currentStock;
+      return {
+        id: m.id,
+        code: m.code,
+        name: m.name,
+        nameTa: m.nameTa,
+        category: m.category,
+        unit: m.unit,
+        isCompanyPool,
+        standardRate: Number(m.standardRate),
+        reorderLevel,
+        boqItem: m.boqItem,
+        ...summary,
+        ...poolSummary,
+        currentStock,
+        lowStock: currentStock <= reorderLevel,
+        rateHistory: m.rateHistory,
+      };
+    });
+
+    res.json({ success: true, data: enriched });
+  }
+);
+
+router.post(
+  '/projects/:projectId/materials',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: materialSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof materialSchema>;
+
+    const created = await prisma.$transaction(async (tx) => {
+      const mat = await tx.material.create({
+        data: {
+          projectId,
+          code: body.code.toUpperCase(),
+          name: body.name,
+          nameTa: body.nameTa || null,
+          category: body.category,
+          unit: body.unit,
+          standardRate: body.standardRate,
+          reorderLevel: body.reorderLevel,
+          boqItemId: body.boqItemId || null,
+        },
+      });
+
+      if (body.openingStock > 0) {
+        await tx.materialStockLedger.create({
+          data: {
+            projectId,
+            materialId: mat.id,
+            boqItemId: body.boqItemId || null,
+            movementType: StockMovementType.OPENING,
+            quantityDelta: body.openingStock,
+            unitRate: body.standardRate,
+            totalCost: Math.round(body.openingStock * body.standardRate * 100) / 100,
+            referenceType: 'OPENING',
+            recordedById: req.auth!.userId,
+            remarks: 'Opening stock',
+          },
+        });
+      }
+
+      if (body.standardRate > 0) {
+        await tx.materialRateHistory.create({
+          data: {
+            projectId,
+            materialId: mat.id,
+            unitRate: body.standardRate,
+            effectiveDate: new Date(),
+            sourceRef: 'STANDARD_RATE',
+          },
+        });
+      }
+
+      return mat;
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'MATERIAL_CREATE',
+      resourceType: 'Material',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+    });
+
+    res.status(201).json({ success: true, data: created });
+  }
+);
+
+router.post(
+  '/projects/:projectId/materials/:materialId/rates',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: rateHistorySchema }),
+  async (req, res) => {
+    const { projectId, materialId } = req.params;
+    const body = req.body as z.infer<typeof rateHistorySchema>;
+
+    const material = await prisma.material.findFirst({ where: { id: materialId, projectId } });
+    if (!material) {
+      res.status(404).json({ success: false, error: 'Material not found in project.' });
+      return;
+    }
+
+    const entry = await prisma.$transaction(async (tx) => {
+      const rateRow = await tx.materialRateHistory.create({
+        data: {
+          projectId,
+          materialId,
+          vendorId: body.vendorId || null,
+          unitRate: body.unitRate,
+          effectiveDate: new Date(body.effectiveDate),
+          sourceRef: body.sourceRef || 'MANUAL_QUOTE',
+        },
+      });
+      if (body.updateStandardRate) {
+        await tx.material.update({
+          where: { id: materialId },
+          data: { standardRate: body.unitRate },
+        });
+      }
+      return rateRow;
+    });
+
+    res.status(201).json({ success: true, data: entry });
+  }
+);
+
+// ============================================================
+// PURCHASE REQUISITIONS & ORDERS
+// ============================================================
+
+router.get(
+  '/projects/:projectId/requisitions',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const reqs = await prisma.purchaseRequisition.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        boqItem: { select: { itemCode: true, description: true } },
+        items: {
+          include: { material: { select: { id: true, code: true, name: true, unit: true } } },
+        },
+      },
+    });
+    res.json({ success: true, data: reqs });
+  }
+);
+
+router.post(
+  '/projects/:projectId/requisitions',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: requisitionSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof requisitionSchema>;
+
+    const created = await prisma.purchaseRequisition.create({
+      data: {
+        projectId,
+        reqNumber: body.reqNumber,
+        boqItemId: body.boqItemId || null,
+        requestedById: req.auth!.userId,
+        neededByDate: body.neededByDate ? new Date(body.neededByDate) : null,
+        status: RequisitionStatus.PENDING,
+        notes: body.notes || null,
+        items: {
+          create: body.items.map((i) => ({
+            materialId: i.materialId,
+            quantity: i.quantity,
+            estimatedRate: i.estimatedRate,
+          })),
+        },
+      },
+      include: { items: true },
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'REQUISITION_CREATE',
+      resourceType: 'PurchaseRequisition',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+    });
+
+    res.status(201).json({ success: true, data: created });
+  }
+);
+
+router.patch(
+  '/projects/:projectId/requisitions/:reqId/status',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: z.object({ status: z.enum(['APPROVED', 'REJECTED']) }) }),
+  async (req, res) => {
+    const { projectId, reqId } = req.params;
+    const existing = await prisma.purchaseRequisition.findFirst({ where: { id: reqId, projectId } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Requisition not found.' });
+      return;
+    }
+
+    const updated = await prisma.purchaseRequisition.update({
+      where: { id: reqId },
+      data: { status: req.body.status as RequisitionStatus },
+    });
+    res.json({ success: true, data: updated });
+  }
+);
+
+router.get(
+  '/projects/:projectId/purchase-orders',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const pos = await prisma.purchaseOrder.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { orderDate: 'desc' },
+      include: {
+        vendor: { select: { id: true, name: true, phone: true } },
+        items: {
+          include: { material: { select: { id: true, code: true, name: true, unit: true } } },
+        },
+        grns: { select: { id: true, grnNumber: true, receivedDate: true } },
+      },
+    });
+    res.json({ success: true, data: pos });
+  }
+);
+
+router.post(
+  '/projects/:projectId/purchase-orders',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  validate({ body: poSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof poSchema>;
+
+    const totalAmount = Math.round(
+      body.items.reduce((s, i) => s + i.orderedQty * i.unitRate, 0) * 100
+    ) / 100;
+
+    const created = await prisma.$transaction(async (tx) => {
+      const po = await tx.purchaseOrder.create({
+        data: {
+          projectId,
+          poNumber: body.poNumber,
+          vendorId: body.vendorId,
+          requisitionId: body.requisitionId || null,
+          orderDate: new Date(body.orderDate),
+          expectedDate: body.expectedDate ? new Date(body.expectedDate) : null,
+          status: PurchaseOrderStatus.ISSUED,
+          totalAmount,
+          createdById: req.auth!.userId,
+          items: {
+            create: body.items.map((i) => ({
+              materialId: i.materialId,
+              orderedQty: i.orderedQty,
+              unitRate: i.unitRate,
+              totalAmount: Math.round(i.orderedQty * i.unitRate * 100) / 100,
+            })),
+          },
+        },
+        include: { items: true, vendor: true },
+      });
+
+      if (body.requisitionId) {
+        await tx.purchaseRequisition.updateMany({
+          where: { id: body.requisitionId, projectId },
+          data: { status: RequisitionStatus.ORDERED },
+        });
+      }
+
+      return po;
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'PO_CREATE',
+      resourceType: 'PurchaseOrder',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+    });
+
+    res.status(201).json({ success: true, data: created });
+  }
+);
+
+// ============================================================
+// GOODS RECEIPT NOTES (GRNs) + IMMUTABLE STOCK LEDGER RECEIPT
+// ============================================================
+
+router.get(
+  '/projects/:projectId/grns',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const grns = await prisma.goodsReceiptNote.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { receivedDate: 'desc' },
+      include: {
+        vendor: { select: { id: true, name: true } },
+        po: { select: { id: true, poNumber: true } },
+        items: {
+          include: { material: { select: { id: true, code: true, name: true, unit: true } } },
+        },
+      },
+    });
+    res.json({ success: true, data: grns });
+  }
+);
+
+router.post(
+  '/projects/:projectId/grns',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_GRN_ISSUE),
+  requireProjectScope('projectId'),
+  validate({ body: grnSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof grnSchema>;
+
+    for (const item of body.items) {
+      if (item.acceptedQty + item.rejectedQty > item.deliveredQty + 0.0001) {
+        res.status(400).json({
+          success: false,
+          error: 'Accepted + rejected quantity cannot exceed delivered quantity.',
+        });
+        return;
+      }
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const grn = await tx.goodsReceiptNote.create({
+        data: {
+          projectId,
+          poId: body.poId || null,
+          vendorId: body.vendorId,
+          grnNumber: body.grnNumber,
+          receivedDate: new Date(body.receivedDate),
+          vehicleNo: body.vehicleNo || null,
+          challanNo: body.challanNo || null,
+          verifiedById: req.auth!.userId,
+          notes: body.notes || null,
+          items: {
+            create: body.items.map((item) => ({
+              materialId: item.materialId,
+              orderedQty: item.orderedQty,
+              deliveredQty: item.deliveredQty,
+              acceptedQty: item.acceptedQty,
+              rejectedQty: item.rejectedQty,
+              qualityStatus: determineGrnQualityStatus(
+                item.deliveredQty,
+                item.acceptedQty,
+                item.rejectedQty
+              ),
+              unitRate: item.unitRate,
+              remarks: item.remarks || null,
+            })),
+          },
+        },
+        include: { items: true },
+      });
+
+      for (const item of grn.items) {
+        if (Number(item.acceptedQty) > 0) {
+          const accepted = Number(item.acceptedQty);
+          const rate = Number(item.unitRate);
+          await tx.materialStockLedger.create({
+            data: {
+              projectId,
+              materialId: item.materialId,
+              movementType: StockMovementType.GRN_RECEIPT,
+              quantityDelta: accepted,
+              unitRate: rate,
+              totalCost: Math.round(accepted * rate * 100) / 100,
+              referenceType: 'GRN',
+              referenceId: grn.id,
+              recordedById: req.auth!.userId,
+              remarks: `GRN ${grn.grnNumber}${body.challanNo ? ` / Challan ${body.challanNo}` : ''}`,
+            },
+          });
+
+          if (rate > 0) {
+            await tx.materialRateHistory.create({
+              data: {
+                projectId,
+                materialId: item.materialId,
+                vendorId: body.vendorId,
+                unitRate: rate,
+                effectiveDate: new Date(body.receivedDate),
+                sourceRef: grn.grnNumber,
+              },
+            });
+          }
+        }
+      }
+
+      if (body.poId) {
+        const po = await tx.purchaseOrder.findFirst({
+          where: { id: body.poId, projectId },
+          include: {
+            items: true,
+            grns: { include: { items: true } },
+          },
+        });
+        if (po) {
+          const acceptedMap = new Map<string, number>();
+          for (const g of po.grns) {
+            for (const gi of g.items) {
+              acceptedMap.set(
+                gi.materialId,
+                (acceptedMap.get(gi.materialId) || 0) + Number(gi.acceptedQty)
+              );
+            }
+          }
+          const allFulfilled = po.items.every(
+            (pi) => (acceptedMap.get(pi.materialId) || 0) >= Number(pi.orderedQty) - 0.001
+          );
+          await tx.purchaseOrder.update({
+            where: { id: po.id },
+            data: {
+              status: allFulfilled
+                ? PurchaseOrderStatus.COMPLETED
+                : PurchaseOrderStatus.PARTIAL_RECEIVED,
+            },
+          });
+        }
+      }
+
+      return grn;
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'GRN_CREATE',
+      resourceType: 'GoodsReceiptNote',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+    });
+
+    res.status(201).json({ success: true, data: created });
+  }
+);
+
+// ============================================================
+// STOCK MOVEMENTS (ISSUE, RETURN, WASTE) & RECONCILIATION
+// ============================================================
+
+router.get(
+  '/projects/:projectId/ledger',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const materialId = typeof req.query.materialId === 'string' ? req.query.materialId : undefined;
+    const rows = await prisma.materialStockLedger.findMany({
+      where: {
+        projectId: req.params.projectId,
+        ...(materialId ? { materialId } : {}),
+      },
+      orderBy: { occurredAt: 'desc' },
+      take: 250,
+      include: {
+        material: { select: { code: true, name: true, unit: true } },
+        boqItem: { select: { itemCode: true, description: true } },
+      },
+    });
+    res.json({ success: true, data: rows });
+  }
+);
+
+router.post(
+  '/projects/:projectId/stock-movement',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_GRN_ISSUE),
+  requireProjectScope('projectId'),
+  validate({ body: stockMovementSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof stockMovementSchema>;
+
+    if (body.clientSyncId) {
+      const existing = await prisma.materialStockLedger.findUnique({
+        where: { clientSyncId: body.clientSyncId },
+      });
+      if (existing) {
+        res.json({ success: true, deduplicated: true, data: existing });
+        return;
+      }
+    }
+
+    const material = await prisma.material.findFirst({
+      where: {
+        id: body.materialId,
+        OR: [{ projectId }, { projectId: null }],
+      },
+      include: {
+        stockLedger: {
+          select: {
+            projectId: true,
+            fromProjectId: true,
+            toProjectId: true,
+            movementType: true,
+            quantityDelta: true,
+            unitRate: true,
+            totalCost: true,
+            isReversed: true,
+          },
+        },
+      },
+    });
+    if (!material) {
+      res.status(404).json({ success: false, error: 'Material not found in project or company pool.' });
+      return;
+    }
+
+    const isCompanyPool = material.projectId === null;
+    const poolSummary = computeProjectPoolMaterialSummary(material.stockLedger, projectId);
+    const summary = computeStockSummary(material.stockLedger);
+    const availableRemaining = isCompanyPool ? poolSummary.remainingQty : summary.currentStock;
+    const movementType = body.movementType as StockMovementType;
+    const delta = normalizeLedgerDelta(movementType, body.quantity);
+
+    if (movementType === StockMovementType.SITE_RECEIPT) {
+      if (isCompanyPool && poolSummary.receivedQty + body.quantity > poolSummary.allocatedQty + 0.001) {
+        res.status(400).json({
+          success: false,
+          error: `Site receipt (${poolSummary.receivedQty + body.quantity}) cannot exceed allocated quantity (${poolSummary.allocatedQty}).`,
+        });
+        return;
+      }
+    }
+
+    const reducesProjectStock =
+      movementType === StockMovementType.SITE_ISSUE ||
+      movementType === StockMovementType.WASTE ||
+      (isCompanyPool && movementType === StockMovementType.RETURN);
+
+    if (reducesProjectStock && body.quantity > availableRemaining + 0.001) {
+      res.status(400).json({
+        success: false,
+        error: `Insufficient stock for ${material.name}: available ${availableRemaining} ${material.unit}, requested ${body.quantity}.`,
+      });
+      return;
+    }
+
+    const unitRate = body.unitRate ?? (summary.avgUnitRate || Number(material.standardRate));
+    const totalCost = Math.round(Math.abs(delta) * unitRate * 100) / 100;
+
+    const entry = await prisma.materialStockLedger.create({
+      data: {
+        projectId,
+        fromProjectId: isCompanyPool && movementType === StockMovementType.RETURN ? projectId : null,
+        toProjectId: isCompanyPool && movementType === StockMovementType.RETURN ? null : undefined,
+        materialId: body.materialId,
+        boqItemId: body.boqItemId || material.boqItemId || null,
+        movementType,
+        quantityDelta: delta,
+        unitRate,
+        totalCost,
+        referenceType: body.movementType,
+        remarks: body.remarks || null,
+        recordedById: req.auth!.userId,
+        clientSyncId: body.clientSyncId || null,
+      },
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: `STOCK_${body.movementType}`,
+      resourceType: 'MaterialStockLedger',
+      resourceId: entry.id,
+      status: 'SUCCESS',
+      req,
+      metadata: { materialCode: material.code, delta, totalCost },
+    });
+
+    res.status(201).json({ success: true, data: entry });
+  }
+);
+
+router.post(
+  '/projects/:projectId/reconcile',
+  authenticate,
+  authorize(PERMISSIONS.INVENTORY_GRN_ISSUE),
+  requireProjectScope('projectId'),
+  validate({ body: reconcileSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof reconcileSchema>;
+
+    const material = await prisma.material.findFirst({
+      where: { id: body.materialId, projectId },
+      include: { stockLedger: { select: { movementType: true, quantityDelta: true, unitRate: true, totalCost: true } } },
+    });
+    if (!material) {
+      res.status(404).json({ success: false, error: 'Material not found in project.' });
+      return;
+    }
+
+    const summary = computeStockSummary(material.stockLedger);
+    const variance = Math.round((body.physicalCount - summary.currentStock) * 1000) / 1000;
+    const rate = summary.avgUnitRate || Number(material.standardRate);
+
+    if (Math.abs(variance) < 0.001) {
+      res.json({
+        success: true,
+        message: 'Book stock matches physical count. No adjustment required.',
+        variance: 0,
+      });
+      return;
+    }
+
+    const adj = await prisma.materialStockLedger.create({
+      data: {
+        projectId,
+        materialId: body.materialId,
+        movementType: StockMovementType.RECONCILIATION_ADJ,
+        quantityDelta: variance,
+        unitRate: rate,
+        totalCost: Math.round(Math.abs(variance) * rate * 100) / 100,
+        referenceType: 'STOCK_RECONCILIATION',
+        remarks:
+          body.remarks ||
+          `Reconciled from book ${summary.currentStock} to physical ${body.physicalCount}`,
+        recordedById: req.auth!.userId,
+      },
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'STOCK_RECONCILE',
+      resourceType: 'MaterialStockLedger',
+      resourceId: adj.id,
+      status: 'SUCCESS',
+      req,
+      metadata: {
+        materialCode: material.code,
+        bookStock: summary.currentStock,
+        physicalCount: body.physicalCount,
+        variance,
+      },
+    });
+
+    res.status(201).json({ success: true, variance, data: adj });
+  }
+);
+
+export default router;

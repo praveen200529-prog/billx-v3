@@ -1,0 +1,159 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from '../../config/prisma';
+import { authenticate } from '../../middleware/authenticate';
+import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { recordAuditLog } from '../../middleware/audit';
+import { validate } from '../../middleware/validate';
+import { PERMISSIONS } from '../auth/permissions';
+
+const router = Router();
+
+const workerRoleSchema = z.object({
+  name: z.string().min(2).max(100),
+  nameTa: z.string().max(100).optional().nullable(),
+  dailyWageRate: z.coerce.number().min(0),
+});
+
+const manpowerLogSchema = z.object({
+  workerRoleId: z.string().uuid(),
+  boqItemId: z.string().uuid().optional().nullable(),
+  reportId: z.string().uuid().optional().nullable(),
+  logDate: z.string(),
+  workerCount: z.coerce.number().int().positive(),
+  hoursWorked: z.coerce.number().positive().max(24).default(8),
+  overtimeHours: z.coerce.number().min(0).max(16).default(0),
+  wageCost: z.coerce.number().min(0).optional(),
+  notes: z.string().max(300).optional().nullable(),
+  clientSyncId: z.string().max(100).optional().nullable(),
+});
+
+// GET /api/manpower/projects/:projectId/roles
+router.get(
+  '/projects/:projectId/roles',
+  authenticate,
+  authorize(PERMISSIONS.MANPOWER_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const roles = await prisma.workerRole.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { name: 'asc' },
+    });
+    res.json({ success: true, data: roles });
+  }
+);
+
+// POST /api/manpower/projects/:projectId/roles
+router.post(
+  '/projects/:projectId/roles',
+  authenticate,
+  authorize(PERMISSIONS.MANPOWER_LOG),
+  requireProjectScope('projectId'),
+  validate({ body: workerRoleSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof workerRoleSchema>;
+    const role = await prisma.workerRole.create({
+      data: {
+        projectId,
+        name: body.name,
+        nameTa: body.nameTa || null,
+        dailyWageRate: body.dailyWageRate,
+      },
+    });
+    res.status(201).json({ success: true, data: role });
+  }
+);
+
+// GET /api/manpower/projects/:projectId/logs
+router.get(
+  '/projects/:projectId/logs',
+  authenticate,
+  authorize(PERMISSIONS.MANPOWER_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const logs = await prisma.manpowerLog.findMany({
+      where: { projectId: req.params.projectId },
+      orderBy: { logDate: 'desc' },
+      take: 250,
+      include: {
+        workerRole: { select: { name: true, nameTa: true, dailyWageRate: true } },
+        boqItem: { select: { itemCode: true, description: true } },
+      },
+    });
+    res.json({ success: true, data: logs });
+  }
+);
+
+// POST /api/manpower/projects/:projectId/logs
+router.post(
+  '/projects/:projectId/logs',
+  authenticate,
+  authorize(PERMISSIONS.MANPOWER_LOG),
+  requireProjectScope('projectId'),
+  validate({ body: manpowerLogSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof manpowerLogSchema>;
+
+    if (body.clientSyncId) {
+      const existing = await prisma.manpowerLog.findUnique({
+        where: { clientSyncId: body.clientSyncId },
+      });
+      if (existing) {
+        res.json({ success: true, deduplicated: true, data: existing });
+        return;
+      }
+    }
+
+    const role = await prisma.workerRole.findFirst({
+      where: { id: body.workerRoleId, projectId },
+    });
+    if (!role) {
+      res.status(404).json({ success: false, error: 'Worker role not found in project.' });
+      return;
+    }
+
+    const hourlyWage = Number(role.dailyWageRate) / 8;
+    const computedWage =
+      Math.round(
+        body.workerCount * (body.hoursWorked * hourlyWage + body.overtimeHours * hourlyWage * 1.5) * 100
+      ) / 100;
+
+    const created = await prisma.manpowerLog.create({
+      data: {
+        projectId,
+        workerRoleId: body.workerRoleId,
+        boqItemId: body.boqItemId || null,
+        reportId: body.reportId || null,
+        logDate: new Date(body.logDate),
+        workerCount: body.workerCount,
+        hoursWorked: body.hoursWorked,
+        overtimeHours: body.overtimeHours,
+        wageCost: body.wageCost ?? computedWage,
+        notes: body.notes || null,
+        recordedById: req.auth!.userId,
+        clientSyncId: body.clientSyncId || null,
+      },
+      include: {
+        workerRole: { select: { name: true, nameTa: true } },
+        boqItem: { select: { itemCode: true, description: true } },
+      },
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'MANPOWER_LOG',
+      resourceType: 'ManpowerLog',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+    });
+
+    res.status(201).json({ success: true, data: created });
+  }
+);
+
+export default router;

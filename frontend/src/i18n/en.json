@@ -1,0 +1,157 @@
+{
+  "app": {
+    "name": "BillX V3",
+    "subtitle": "Construction Intelligence",
+    "online": "Online",
+    "offline": "Offline Mode",
+    "switchLang": "தமிழ்",
+    "logout": "Sign Out",
+    "loading": "Loading...",
+    "save": "Save",
+    "cancel": "Cancel",
+    "back": "Back",
+    "download": "Download",
+    "upload": "Upload"
+  },
+  "nav": {
+    "projects": "Projects",
+    "companyPool": "Company Pool",
+    "boq": "BOQ & Templates",
+    "siteReports": "Site Reports",
+    "measurements": "Measurements",
+    "billing": "RA Billing",
+    "inventory": "Inventory",
+    "fleet": "Fleet",
+    "manpower": "Manpower",
+    "analytics": "4M & EVM",
+    "admin": "Admin & RBAC"
+  },
+  "auth": {
+    "title": "Sign in to BillX V3",
+    "subtitle": "Role-based Construction Project & Billing Platform",
+    "email": "Email Address",
+    "password": "Password",
+    "signIn": "Sign In",
+    "demoTitle": "Demo Accounts (Password: Password@123)"
+  },
+  "roles": {
+    "ADMIN": "Admin",
+    "PROJECT_MANAGER": "Project Manager",
+    "SITE_ENGINEER": "Site Engineer",
+    "INVESTOR": "Investor",
+    "FINANCIER": "Financier"
+  },
+  "projects": {
+    "title": "Projects",
+    "newProject": "New Project",
+    "code": "Project Code",
+    "name": "Project Name",
+    "type": "Project Type",
+    "contractValue": "Contract Value (INR)",
+    "plannedProfit": "Planned Profit (INR)",
+    "plannedBudget": "Planned Budget (INR)",
+    "taxConfig": "Tax & Statutory Rules",
+    "selectProject": "Select Active Project"
+  },
+  "boq": {
+    "title": "Bill of Quantities (BOQ)",
+    "downloadTemplate": "Download Excel Template",
+    "uploadExcel": "Upload Filled BOQ (.xlsx)",
+    "reviewWarning": "Review flagged ambiguities or unmatched items before saving.",
+    "commitVersion": "Save BOQ Version",
+    "manualEditor": "Manual BOQ Editor",
+    "excelImport": "Excel Import & Mapping",
+    "loadDefaults": "Load Default Sections",
+    "addSection": "Add Section",
+    "addRow": "Add Line Item",
+    "saveManualBoq": "Save Manual BOQ",
+    "mapColumns": "Map Excel Columns",
+    "parseMapped": "Parse With Mapping",
+    "baselineLocked": "Baseline Locked",
+    "lockBaseline": "Lock as Contract Baseline"
+  },
+  "dsr": {
+    "title": "Daily Site Report",
+    "reportDate": "Report Date",
+    "weather": "Site Weather",
+    "quickPhrases": "Quick Status Phrases (Tap to Add)",
+    "workDone": "Work Done Today",
+    "notes": "Site Notes / Voice Input",
+    "voiceDictate": "Speak Note",
+    "photoAttach": "Add Site Photo",
+    "voiceAttach": "Add Voice Note",
+    "saveDraft": "Save Draft",
+    "submitReport": "Submit Report",
+    "approve": "Approve"
+  },
+  "measurements": {
+    "title": "Digital Measurement Book",
+    "addEntry": "Add Measurement",
+    "rfiNo": "RFI Number",
+    "nos": "Nos",
+    "length": "Length",
+    "breadth": "Breadth",
+    "depth": "Depth",
+    "quantity": "Computed Qty",
+    "verify": "Verify"
+  },
+  "billing": {
+    "title": "Running Account (RA) Bills",
+    "createBill": "Create RA Bill",
+    "periodFrom": "Period From",
+    "periodTo": "Period To",
+    "submit": "Submit for Approval",
+    "approve": "Approve & Certify",
+    "reject": "Return / Reject",
+    "comment": "Add Review Comment",
+    "recordPayment": "Record Payment",
+    "exportExcel": "Export Excel",
+    "exportPdf": "Download PDF",
+    "abstractTemplate": "Abstract Template"
+  },
+  "admin": {
+    "title": "Administration & RBAC",
+    "users": "Users & Roles",
+    "matrix": "Permission Matrix",
+    "audit": "Security & Audit Logs",
+    "createUser": "Create User"
+  },
+  "inventory": {
+    "title": "Inventory & Procurement",
+    "stockBalance": "Stock & Issues",
+    "poGrn": "Purchase Orders & GRN",
+    "vendorsLedger": "Vendors & Ledger",
+    "recordMovement": "Issue / Receipt / Return / Waste",
+    "reconcile": "Physical Stock Reconciliation",
+    "allocated": "Allocated",
+    "received": "Received",
+    "consumed": "Consumed",
+    "returned": "Returned",
+    "wasted": "Wasted",
+    "remaining": "Remaining",
+    "discrepancy": "Discrepancy Alert",
+    "undo": "Undo",
+    "reversed": "Reversed"
+  },
+  "pool": {
+    "title": "Company-Wide Resource Pool",
+    "subtitle": "Central material store, shared fleet lorries/machinery, manpower & reversible ledger",
+    "materialsTab": "Materials Pool",
+    "fleetTab": "Fleet & Lorries",
+    "workersTab": "Manpower Workers",
+    "ledgerTab": "Ledger & Undo"
+  },
+  "workspace": {
+    "activeProject": "Active Project",
+    "noProjectSelected": "All Projects / Select Workspace"
+  },
+  "fleet": {
+    "title": "Fleet, Machinery & Maintenance"
+  },
+  "manpower": {
+    "title": "Manpower & Direct Expenses"
+  },
+  "analytics": {
+    "title": "4M Construction Analytics & EVM"
+  }
+}
