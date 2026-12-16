@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -108,6 +108,15 @@ const TEMPLATE_TYPES = [
 
 const IS1200_COMMON_UNITS = ['cum', 'sqm', 'rmt', 'MT', 'kg', 'nos', 'Ltr', 'LS'];
 
+interface BoqProjectInfo {
+  id?: string;
+  code?: string;
+  name?: string;
+  projectType?: string;
+  plannedBudget?: number | string | null;
+  contractValue?: number | string | null;
+}
+
 export function BoqPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { t } = useTranslation();
@@ -116,6 +125,8 @@ export function BoqPage() {
   const [items, setItems] = useState<BoqItemRow[]>([]);
   const [version, setVersion] = useState<{ id: string; versionNumber: number; label: string; isBaseline: boolean } | null>(null);
   const [versions, setVersions] = useState<Array<{ id: string; versionNumber: number; label: string; isBaseline: boolean }>>([]);
+  const [projectInfo, setProjectInfo] = useState<BoqProjectInfo | null>(null);
+  const [projectError, setProjectError] = useState('');
   const [templateType, setTemplateType] = useState('ROADS');
   const [parsedPreview, setParsedPreview] = useState<{
     fileName: string;
@@ -134,25 +145,51 @@ export function BoqPage() {
   const [manualLabel, setManualLabel] = useState('Manual Baseline BOQ');
   const [manualSections, setManualSections] = useState<ManualBoqSection[]>([]);
   const [columnInspection, setColumnInspection] = useState<ColumnInspectionState | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadBoq = async (versionId?: string) => {
-    if (!projectId) return;
+    const seq = ++loadSeqRef.current;
+    if (!projectId) {
+      setLoading(false);
+      setProjectError('Select a valid project before viewing or managing BOQ items.');
+      return;
+    }
     setLoading(true);
+    setProjectError('');
     try {
       const [itemsRes, verRes, projRes] = await Promise.all([
         api.get(`/boq/projects/${projectId}/items${versionId ? `?versionId=${versionId}` : ''}`),
         api.get(`/boq/projects/${projectId}/versions`),
-        api.get(`/projects/${projectId}`).catch(() => null),
+        api.get(`/projects/${projectId}`),
       ]);
-      setItems(itemsRes.data?.data || []);
+      if (seq !== loadSeqRef.current) return;
+      setItems(Array.isArray(itemsRes.data?.data) ? itemsRes.data.data : []);
       setVersion(itemsRes.data?.version || null);
-      setVersions(verRes.data?.data || []);
-      const pType = projRes?.data?.data?.projectType;
-      if (pType) setTemplateType(pType);
-    } catch {
-      setError('Failed to load BOQ');
+      setVersions(Array.isArray(verRes.data?.data) ? verRes.data.data : []);
+
+      const rawProj = projRes?.data?.data;
+      if (rawProj && typeof rawProj === 'object' && !Array.isArray(rawProj) && (rawProj.id || rawProj.name)) {
+        const info = rawProj as BoqProjectInfo;
+        setProjectInfo(info);
+        if (info.projectType) setTemplateType(info.projectType);
+      } else {
+        setProjectInfo(null);
+      }
+    } catch (err: unknown) {
+      if (seq !== loadSeqRef.current) return;
+      const errMsg =
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+        'Failed to load project BOQ';
+      setItems([]);
+      setVersion(null);
+      setVersions([]);
+      setProjectInfo(null);
+      setProjectError(errMsg);
+      setError(errMsg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -184,6 +221,19 @@ export function BoqPage() {
   };
 
   useEffect(() => {
+    setItems([]);
+    setVersion(null);
+    setVersions([]);
+    setProjectInfo(null);
+    setProjectError('');
+    setParsedPreview(null);
+    setColumnInspection(null);
+    setManualSections([]);
+    setEditorTab('excel');
+    setVersionLabel('Baseline BOQ');
+    setManualLabel('Manual Baseline BOQ');
+    setError('');
+    setSuccess('');
     loadBoq();
   }, [projectId]);
 
@@ -456,11 +506,56 @@ export function BoqPage() {
         </div>
       </div>
 
+      {projectInfo && (
+        <section
+          aria-label="Selected Project Details"
+          className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+            <div>
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">Project: </span>
+              <span className="font-bold text-slate-900">{projectInfo.name || projectId}</span>
+            </div>
+            <div>
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">Code / ID: </span>
+              <span className="font-mono font-semibold text-slate-800">{projectInfo.code || projectInfo.id || projectId}</span>
+            </div>
+            {projectInfo.projectType && (
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">Category: </span>
+                <span className="font-semibold text-slate-800">{projectInfo.projectType}</span>
+              </div>
+            )}
+          </div>
+          {(projectInfo.plannedBudget != null || projectInfo.contractValue != null) && (
+            <div className="flex flex-wrap items-center gap-4">
+              {projectInfo.plannedBudget != null && (
+                <div>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">Planned Budget: </span>
+                  <span className="font-bold text-slate-900">
+                    ₹{Number(projectInfo.plannedBudget).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              )}
+              {projectInfo.contractValue != null && (
+                <div>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">Contract Value: </span>
+                  <span className="font-semibold text-slate-800">
+                    ₹{Number(projectInfo.contractValue).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {error && <FormAlert type="error" message={error} />}
+      {!error && projectError && <FormAlert type="error" message={projectError} />}
       {success && <FormAlert type="success" message={success} />}
 
       {/* Template Download, Column-Mapped Excel Upload & Manual BOQ Editor (Tests D, E, F) */}
-      {can('boq:write') && (
+      {can('boq:write') && Boolean(projectId) && !projectError && (
         <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div className="flex flex-wrap gap-2">
@@ -1112,7 +1207,7 @@ export function BoqPage() {
           <div className="p-8 text-center text-slate-600">{t('app.loading')}</div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-slate-600">
-            No BOQ uploaded yet. Download a template above and upload your filled BOQ.
+            No BOQ items found for {projectInfo ? `${projectInfo.name || projectId} (${projectInfo.code || projectId})` : 'this project'} yet. Download a template, import an Excel file, or use Manual BOQ Editor above to create project-specific BOQ items.
           </div>
         ) : (
           <div className="overflow-x-auto">

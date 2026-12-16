@@ -8,6 +8,11 @@ import {
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import {
+  isDifferentProjectRecord,
+  sendClientSyncProjectConflict,
+  validateBoqItemsInProject,
+} from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -206,6 +211,12 @@ router.post(
     const { projectId, equipmentId } = req.params;
     const body = req.body as z.infer<typeof assignSchema>;
 
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
     const eq = await prisma.equipment.findFirst({ where: { id: equipmentId, projectId } });
     if (!eq) {
       res.status(404).json({ success: false, error: 'Equipment not found.' });
@@ -273,9 +284,19 @@ router.post(
         where: { clientSyncId: body.clientSyncId },
       });
       if (existing) {
+        if (isDifferentProjectRecord(existing.projectId, projectId)) {
+          sendClientSyncProjectConflict(res);
+          return;
+        }
         res.json({ success: true, deduplicated: true, data: existing });
         return;
       }
+    }
+
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
     }
 
     const eq = await prisma.equipment.findFirst({

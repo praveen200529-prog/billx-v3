@@ -4,6 +4,10 @@ import { ReportStatus, StockMovementType } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import {
+  isDifferentProjectRecord,
+  validateBoqItemsInProject,
+} from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -97,6 +101,13 @@ router.post(
             where: { clientSyncId: m.clientSyncId },
           });
           if (existing) {
+            if (isDifferentProjectRecord(existing.projectId, projectId)) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'Client sync identifier belongs to a different project.',
+              });
+              continue;
+            }
             const clientTime = m.clientUpdatedAt ? new Date(m.clientUpdatedAt).getTime() : 0;
             const serverTime = new Date(existing.updatedAt).getTime();
             if (
@@ -130,6 +141,32 @@ router.post(
           }
 
           const p = m.payload as Record<string, unknown>;
+          const rawWorkEntries = Array.isArray(p.workEntries) ? p.workEntries : [];
+          const workEntries = rawWorkEntries
+            .filter(
+              (w): w is Record<string, unknown> =>
+                Boolean(w && typeof w === 'object' && typeof (w as Record<string, unknown>).boqItemId === 'string')
+            )
+            .map((w) => ({
+              boqItemId: String(w.boqItemId),
+              quantityDone: Number(w.quantityDone || 0),
+              cycleMinutes:
+                w.cycleMinutes !== undefined && w.cycleMinutes !== null ? Number(w.cycleMinutes) : null,
+              notes: typeof w.notes === 'string' ? w.notes : null,
+            }))
+            .filter((w) => Number.isFinite(w.quantityDone) && w.quantityDone >= 0);
+
+          if (workEntries.length > 0) {
+            const boqCheck = await validateBoqItemsInProject(
+              projectId,
+              workEntries.map((w) => w.boqItemId)
+            );
+            if (!boqCheck.valid) {
+              errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+              continue;
+            }
+          }
+
           const created = await prisma.dailySiteReport.create({
             data: {
               projectId,
@@ -142,6 +179,19 @@ router.post(
               submittedById: req.auth!.userId,
               clientSyncId: m.clientSyncId,
               clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
+              ...(workEntries.length > 0
+                ? {
+                    workEntries: {
+                      create: workEntries.map((w) => ({
+                        projectId,
+                        boqItemId: w.boqItemId,
+                        quantityDone: w.quantityDone,
+                        cycleMinutes: w.cycleMinutes,
+                        notes: w.notes,
+                      })),
+                    },
+                  }
+                : {}),
             },
           });
           applied.push({ clientSyncId: m.clientSyncId, id: created.id });
@@ -150,14 +200,41 @@ router.post(
             where: { clientSyncId: m.clientSyncId },
           });
           if (existing) {
+            if (isDifferentProjectRecord(existing.projectId, projectId)) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'Client sync identifier belongs to a different project.',
+              });
+              continue;
+            }
             deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
             continue;
           }
           const p = m.payload as Record<string, unknown>;
+          if (!p.boqItemId || typeof p.boqItemId !== 'string') {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Missing BOQ item identifier.' });
+            continue;
+          }
+          const boqCheck = await validateBoqItemsInProject(projectId, [String(p.boqItemId)]);
+          if (!boqCheck.valid) {
+            errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+            continue;
+          }
+          if (p.reportId && typeof p.reportId === 'string') {
+            const rep = await prisma.dailySiteReport.findFirst({
+              where: { id: p.reportId, projectId },
+              select: { id: true },
+            });
+            if (!rep) {
+              errors.push({ clientSyncId: m.clientSyncId, error: 'Linked report not found in project.' });
+              continue;
+            }
+          }
           const created = await prisma.measurementEntry.create({
             data: {
               projectId,
               boqItemId: String(p.boqItemId),
+              ...(p.reportId ? { reportId: String(p.reportId) } : {}),
               measurementDate: new Date(String(p.measurementDate || new Date().toISOString().slice(0, 10))),
               rfiNumber: (p.rfiNumber as string) || null,
               nos: p.nos !== undefined ? Number(p.nos) : null,
@@ -175,10 +252,32 @@ router.post(
             where: { clientSyncId: m.clientSyncId },
           });
           if (existing) {
+            if (isDifferentProjectRecord(existing.projectId, projectId)) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'Client sync identifier belongs to a different project.',
+              });
+              continue;
+            }
             deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
             continue;
           }
           const p = m.payload as Record<string, unknown>;
+          const mat = await prisma.material.findFirst({
+            where: { id: String(p.materialId), OR: [{ projectId }, { projectId: null }] },
+            select: { id: true },
+          });
+          if (!mat) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Material not found in project or company pool.' });
+            continue;
+          }
+          const boqCheck = await validateBoqItemsInProject(projectId, [
+            typeof p.boqItemId === 'string' ? p.boqItemId : null,
+          ]);
+          if (!boqCheck.valid) {
+            errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+            continue;
+          }
           const movementType = String(p.movementType || 'SITE_ISSUE') as StockMovementType;
           const delta = normalizeLedgerDelta(movementType, Number(p.quantity));
           const created = await prisma.materialStockLedger.create({
@@ -201,15 +300,48 @@ router.post(
             where: { clientSyncId: m.clientSyncId },
           });
           if (existing) {
+            if (isDifferentProjectRecord(existing.projectId, projectId)) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'Client sync identifier belongs to a different project.',
+              });
+              continue;
+            }
             deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
             continue;
           }
           const p = m.payload as Record<string, unknown>;
+          const role = await prisma.workerRole.findFirst({
+            where: { id: String(p.workerRoleId), projectId },
+            select: { id: true },
+          });
+          if (!role) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Worker role not found in project.' });
+            continue;
+          }
+          const boqCheck = await validateBoqItemsInProject(projectId, [
+            typeof p.boqItemId === 'string' ? p.boqItemId : null,
+          ]);
+          if (!boqCheck.valid) {
+            errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+            continue;
+          }
+          if (p.reportId && typeof p.reportId === 'string') {
+            const rep = await prisma.dailySiteReport.findFirst({
+              where: { id: p.reportId, projectId },
+              select: { id: true },
+            });
+            if (!rep) {
+              errors.push({ clientSyncId: m.clientSyncId, error: 'Linked report not found in project.' });
+              continue;
+            }
+          }
           const created = await prisma.manpowerLog.create({
             data: {
               projectId,
               workerRoleId: String(p.workerRoleId),
               boqItemId: (p.boqItemId as string) || null,
+              reportId: (p.reportId as string) || null,
               logDate: new Date(String(p.logDate || new Date().toISOString().slice(0, 10))),
               workerCount: Number(p.workerCount || 1),
               hoursWorked: Number(p.hoursWorked || 8),
@@ -225,10 +357,35 @@ router.post(
             where: { clientSyncId: m.clientSyncId },
           });
           if (existing) {
+            if (isDifferentProjectRecord(existing.projectId, projectId)) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'Client sync identifier belongs to a different project.',
+              });
+              continue;
+            }
             deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
             continue;
           }
           const p = m.payload as Record<string, unknown>;
+          const eq = await prisma.equipment.findFirst({
+            where: {
+              id: String(p.equipmentId),
+              OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
+            },
+            select: { id: true },
+          });
+          if (!eq) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Equipment not found in project.' });
+            continue;
+          }
+          const boqCheck = await validateBoqItemsInProject(projectId, [
+            typeof p.boqItemId === 'string' ? p.boqItemId : null,
+          ]);
+          if (!boqCheck.valid) {
+            errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+            continue;
+          }
           const created = await prisma.equipmentLog.create({
             data: {
               projectId,

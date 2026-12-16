@@ -16,7 +16,7 @@
   "nav": {
     "projects": "திட்டங்கள்",
     "companyPool": "நிறுவன பொது இருப்பு",
-    "boq": "BOQ & வார்ப்புரு",
+    "boq": "BOQ",
     "siteReports": "தினசரி அறிக்கை",
     "measurements": "அளவீட்டு புத்தகம்",
     "billing": "RA பில்கள்",
@@ -78,11 +78,18 @@
     "workDone": "இன்று முடிந்த வேலை",
     "notes": "தளக் குறிப்புகள் / குரல் பதிவு",
     "voiceDictate": "குரல் மூலம் எழுது",
+    "stopListening": "பேச்சை நிறுத்து",
+    "speechLang": "பேச்சு மொழி",
     "photoAttach": "புகைப்படம் சேர்",
     "voiceAttach": "குரல் பதிவு சேர்",
     "saveDraft": "வரைவாக சேமி",
     "submitReport": "அறிக்கை சமர்ப்பி",
-    "approve": "ஒப்புதல் அளி"
+    "approve": "ஒப்புதல் அளி",
+    "dailyReportTab": "தினசரி அறிக்கை & பதிவு",
+    "photoGalleryTab": "வரலாற்றுப் புகைப்படங்கள்",
+    "reopenDraft": "வரைவைத் திருத்து",
+    "downloadOriginal": "அசல் பதிவிறக்கு",
+    "attachToMeasurement": "அளவீட்டு புத்தகத்தில் இணை"
   },
   "measurements": {
     "title": "டிஜிட்டல் அளவீட்டு புத்தகம்",
@@ -93,7 +100,8 @@
     "breadth": "அகலம்",
     "depth": "ஆழம்",
     "quantity": "கணக்கிட்ட அளவு",
-    "verify": "சரிபார்"
+    "verify": "சரிபார்",
+    "photoEvidence": "புகைப்பட ஆதாரம்"
   },
   "billing": {
     "title": "நடப்பு கணக்கு (RA) பில்கள்",

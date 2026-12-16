@@ -8,6 +8,11 @@ import {
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import {
+  isDifferentProjectRecord,
+  sendClientSyncProjectConflict,
+  validateBoqItemsInProject,
+} from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -266,6 +271,12 @@ router.post(
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof materialSchema>;
 
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
     const created = await prisma.$transaction(async (tx) => {
       const mat = await tx.material.create({
         data: {
@@ -401,6 +412,25 @@ router.post(
   async (req, res) => {
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof requisitionSchema>;
+
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
+    const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
+    const foundMats = await prisma.material.findMany({
+      where: { id: { in: matIds }, OR: [{ projectId }, { projectId: null }] },
+      select: { id: true },
+    });
+    if (foundMats.length !== matIds.length) {
+      res.status(400).json({
+        success: false,
+        error: 'One or more requisition materials do not belong to this project or company pool.',
+      });
+      return;
+    }
 
     const created = await prisma.purchaseRequisition.create({
       data: {
@@ -746,9 +776,19 @@ router.post(
         where: { clientSyncId: body.clientSyncId },
       });
       if (existing) {
+        if (isDifferentProjectRecord(existing.projectId, projectId)) {
+          sendClientSyncProjectConflict(res);
+          return;
+        }
         res.json({ success: true, deduplicated: true, data: existing });
         return;
       }
+    }
+
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
     }
 
     const material = await prisma.material.findFirst({

@@ -293,7 +293,9 @@ router.get(
   requireProjectScope('projectId'),
   async (req, res) => {
     const projectId = req.params.projectId;
-    const requestedVersionId = req.query.versionId as string | undefined;
+    const rawVer = req.query.versionId;
+    const requestedVersionId =
+      typeof rawVer === 'string' && rawVer.trim() ? rawVer.trim() : undefined;
 
     const version = requestedVersionId
       ? await prisma.boqVersion.findFirst({ where: { id: requestedVersionId, projectId } })
@@ -301,6 +303,11 @@ router.get(
           where: { projectId, isActive: true },
           orderBy: { versionNumber: 'desc' },
         });
+
+    if (requestedVersionId && !version) {
+      res.status(404).json({ success: false, error: 'BOQ version not found for this project.' });
+      return;
+    }
 
     if (!version) {
       res.json({ success: true, version: null, data: [] });

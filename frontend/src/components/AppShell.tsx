@@ -48,20 +48,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [queued, setQueued] = useState<OfflineMutationRecord[]>([]);
   const [projectsList, setProjectsList] = useState<WorkspaceProjectSummary[]>([]);
 
+  const urlProjectMatch = location.pathname.match(/^\/projects\/([^/]+)/);
+  const urlProjectId = urlProjectMatch ? urlProjectMatch[1] : null;
+
   useEffect(() => {
+    if (urlProjectId && urlProjectId !== activeProjectId) {
+      setActiveProjectId(urlProjectId);
+    }
+  }, [urlProjectId, activeProjectId, setActiveProjectId]);
+
+  useEffect(() => {
+    let cancelled = false;
     api
       .get('/projects')
       .then((res) => {
-        const list: WorkspaceProjectSummary[] = res.data?.data || [];
+        if (cancelled) return;
+        const list: WorkspaceProjectSummary[] = Array.isArray(res.data?.data) ? res.data.data : [];
         setProjectsList(list);
-        if (!activeProjectId && list.length > 0) {
+        if (!urlProjectId && list.length > 0 && (!activeProjectId || !list.some((p) => p.id === activeProjectId))) {
           setActiveProjectId(list[0].id);
         }
       })
       .catch(() => {});
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [urlProjectId]);
 
-  const selectedProject = projectsList.find((p) => p.id === activeProjectId) || null;
+  const effectiveProjectId = urlProjectId || activeProjectId;
+  const selectedProject = projectsList.find((p) => p.id === effectiveProjectId) || null;
 
   const handleProjectSwitch = (nextProjectId: string) => {
     setActiveProjectId(nextProjectId);
@@ -73,15 +88,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const refreshQueue = () => {
-    listQueuedMutations(activeProjectId || undefined)
+    listQueuedMutations(effectiveProjectId || undefined)
       .then(setQueued)
       .catch(() => {});
   };
 
   const triggerSync = async () => {
-    if (!activeProjectId) return;
+    if (!effectiveProjectId) return;
     try {
-      await flushOfflineQueue(activeProjectId);
+      await flushOfflineQueue(effectiveProjectId);
       refreshQueue();
     } catch {
       // Remain queued until reachable
@@ -101,7 +116,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', up);
       window.removeEventListener('offline', down);
     };
-  }, [activeProjectId]);
+  }, [effectiveProjectId]);
 
   const toggleLanguage = async () => {
     const next = i18n.language === 'en' ? 'ta' : 'en';
@@ -123,49 +138,49 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       show: can('inventory:read') || can('fleet:read') || can('manpower:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/boq` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/boq` : '/projects',
       label: t('nav.boq'),
       icon: FileSpreadsheet,
       show: can('boq:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/site-reports` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/site-reports` : '/projects',
       label: t('nav.siteReports'),
       icon: ClipboardCheck,
       show: can('dsr:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/measurements` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/measurements` : '/projects',
       label: t('nav.measurements'),
       icon: Ruler,
       show: can('measurement:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/billing` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/billing` : '/projects',
       label: t('nav.billing'),
       icon: Receipt,
       show: can('rabill:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/inventory` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/inventory` : '/projects',
       label: t('nav.inventory'),
       icon: Package,
       show: can('inventory:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/fleet` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/fleet` : '/projects',
       label: t('nav.fleet'),
       icon: Truck,
       show: can('fleet:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/manpower` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/manpower` : '/projects',
       label: t('nav.manpower'),
       icon: Users,
       show: can('manpower:read') || can('expense:read'),
     },
     {
-      to: activeProjectId ? `/projects/${activeProjectId}/analytics` : '/projects',
+      to: effectiveProjectId ? `/projects/${effectiveProjectId}/analytics` : '/projects',
       label: t('nav.analytics'),
       icon: BarChart3,
       show: can('analytics:4m:read') || can('analytics:evm:read') || can('report:export'),
@@ -262,7 +277,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </label>
                 <select
                   id="workspace-project-select"
-                  value={activeProjectId}
+                  value={effectiveProjectId || ''}
                   onChange={(e) => handleProjectSwitch(e.target.value)}
                   className="max-w-[260px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900"
                 >

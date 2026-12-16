@@ -4,6 +4,7 @@ import { EquipmentStatus, OwnershipType, StockMovementType } from '@prisma/clien
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, userHasProjectAccess } from '../../middleware/rbac';
+import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -566,6 +567,12 @@ router.post(
         success: false,
         error: `Double-booking prevented: ${eq.assetCode} is already allocated to another project during overlapping dates.`,
       });
+      return;
+    }
+
+    const boqCheck = await validateBoqItemsInProject(body.projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
       return;
     }
 

@@ -1,6 +1,7 @@
 import './config/expressAsyncPatch';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
+import multer from 'multer';
 import { apiRateLimiter, corsMiddleware, helmetMiddleware } from './middleware/security';
 import authRoutes from './modules/auth/auth.routes';
 import auditRoutes from './modules/audit/audit.routes';
@@ -62,6 +63,22 @@ export function createApp() {
   });
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof multer.MulterError) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const message =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'Uploaded file exceeds maximum allowed size (15 MB).'
+          : err.message;
+      res.status(status).json({ success: false, error: message });
+      return;
+    }
+    if (
+      err.message.includes('Unsupported attachment') ||
+      err.message.includes('Invalid file extension')
+    ) {
+      res.status(400).json({ success: false, error: err.message });
+      return;
+    }
     const status = err.message.includes('CORS') ? 403 : 500;
     res.status(status).json({
       success: false,

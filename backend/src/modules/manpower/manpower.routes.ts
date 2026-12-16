@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import {
+  isDifferentProjectRecord,
+  sendClientSyncProjectConflict,
+  validateBoqItemsInProject,
+} from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -101,6 +106,10 @@ router.post(
         where: { clientSyncId: body.clientSyncId },
       });
       if (existing) {
+        if (isDifferentProjectRecord(existing.projectId, projectId)) {
+          sendClientSyncProjectConflict(res);
+          return;
+        }
         res.json({ success: true, deduplicated: true, data: existing });
         return;
       }
@@ -112,6 +121,23 @@ router.post(
     if (!role) {
       res.status(404).json({ success: false, error: 'Worker role not found in project.' });
       return;
+    }
+
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
+    if (body.reportId) {
+      const rep = await prisma.dailySiteReport.findFirst({
+        where: { id: body.reportId, projectId },
+        select: { id: true },
+      });
+      if (!rep) {
+        res.status(400).json({ success: false, error: 'Linked Daily Site Report not found in project.' });
+        return;
+      }
     }
 
     const hourlyWage = Number(role.dailyWageRate) / 8;

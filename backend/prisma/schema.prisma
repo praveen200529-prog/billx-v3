@@ -102,6 +102,20 @@ enum AttachmentType {
   DOCUMENT
 }
 
+enum PhotoCategory {
+  GENERAL
+  EXCAVATION
+  FOUNDATION
+  REINFORCEMENT
+  CONCRETING
+  MASONRY
+  FINISHING
+  ROADWORK
+  QUALITY_CHECK
+  SAFETY
+  ISSUE_DELAY
+}
+
 enum MeasurementStatus {
   DRAFT
   VERIFIED
@@ -241,8 +255,10 @@ model User {
   investorProfiles  Investor[]
   submittedReports  DailySiteReport[] @relation("ReportSubmitter")
   approvedReports   DailySiteReport[] @relation("ReportApprover")
-  raApprovals       RaBillApproval[]
-  boqVersions       BoqVersion[]
+  raApprovals         RaBillApproval[]
+  boqVersions         BoqVersion[]
+  uploadedAttachments MediaAttachment[]          @relation("AttachmentUploader")
+  measurementEvidence MeasurementPhotoEvidence[] @relation("EvidenceAttacher")
 
   @@index([organizationId])
 }
@@ -352,8 +368,9 @@ model Project {
   workerRoles      WorkerRole[]
   manpowerAllocs   ManpowerAllocation[]
   manpowerLogs     ManpowerLog[]
-  expenses         ProjectExpense[]
-  auditLogs        AuditLog[]
+  expenses            ProjectExpense[]
+  auditLogs           AuditLog[]
+  measurementEvidence MeasurementPhotoEvidence[]
 }
 
 model ProjectBillingConfig {
@@ -537,6 +554,7 @@ model BoqItem {
   equipLogs        EquipmentLog[]
   manpowerLogs     ManpowerLog[]
   expenses         ProjectExpense[]
+  attachments      MediaAttachment[]
 
   @@unique([versionId, itemCode])
   @@index([projectId, itemCode])
@@ -627,56 +645,92 @@ model DailyWorkEntry {
 }
 
 model MediaAttachment {
-  id             String          @id @default(uuid())
-  projectId      String
-  reportId       String?
-  attachmentType AttachmentType
-  fileName       String          @db.VarChar(255)
-  mimeType       String          @db.VarChar(100)
-  sizeBytes      Int
-  storagePath    String          @db.VarChar(500)
-  transcript     String?
-  createdById    String?
-  createdAt      DateTime        @default(now())
+  id                  String                     @id @default(uuid())
+  projectId           String
+  reportId            String?
+  boqItemId           String?
+  attachmentType      AttachmentType
+  fileName            String                     @db.VarChar(255)
+  mimeType            String                     @db.VarChar(100)
+  sizeBytes           Int
+  storagePath         String                     @db.VarChar(500)
+  thumbnailPath       String?                    @db.VarChar(500)
+  checksumSha256      String?                    @db.VarChar(64)
+  width               Int?
+  height              Int?
+  caption             String?                    @db.VarChar(500)
+  category            PhotoCategory              @default(GENERAL)
+  gpsLat              Decimal?                   @db.Decimal(10, 7)
+  gpsLng              Decimal?                   @db.Decimal(10, 7)
+  gpsAccuracy         Decimal?                   @db.Decimal(8, 2)
+  capturedAt          DateTime?
+  transcript          String?
+  createdById         String?
+  createdAt           DateTime                   @default(now())
 
-  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  report         DailySiteReport? @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  project             Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  report              DailySiteReport?           @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  boqItem             BoqItem?                   @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
+  createdBy           User?                      @relation("AttachmentUploader", fields: [createdById], references: [id], onDelete: SetNull)
+  measurementEvidence MeasurementPhotoEvidence[]
 
   @@index([projectId, reportId])
+  @@index([projectId, attachmentType, createdAt])
+  @@index([projectId, boqItemId])
 }
 
 model MeasurementEntry {
-  id              String            @id @default(uuid())
+  id              String                     @id @default(uuid())
   projectId       String
   boqItemId       String
   raBillId        String?
   reportId        String?
   serialNo        Int?
-  measurementDate DateTime          @db.Date
-  rfiNumber       String?           @db.VarChar(100)
-  description     String?           @db.VarChar(500)
-  locationFrom    Decimal?          @db.Decimal(10, 3)
-  locationTo      Decimal?          @db.Decimal(10, 3)
-  side            String?           @db.VarChar(50)
-  nos             Decimal?          @db.Decimal(10, 3)
-  length          Decimal?          @db.Decimal(12, 4)
-  breadth         Decimal?          @db.Decimal(12, 4)
-  depth           Decimal?          @db.Decimal(12, 4)
-  quantity        Decimal           @db.Decimal(15, 4)
-  remarks         String?           @db.VarChar(300)
-  status          MeasurementStatus @default(DRAFT)
+  measurementDate DateTime                   @db.Date
+  rfiNumber       String?                    @db.VarChar(100)
+  description     String?                    @db.VarChar(500)
+  locationFrom    Decimal?                   @db.Decimal(10, 3)
+  locationTo      Decimal?                   @db.Decimal(10, 3)
+  side            String?                    @db.VarChar(50)
+  nos             Decimal?                   @db.Decimal(10, 3)
+  length          Decimal?                   @db.Decimal(12, 4)
+  breadth         Decimal?                   @db.Decimal(12, 4)
+  depth           Decimal?                   @db.Decimal(12, 4)
+  quantity        Decimal                    @db.Decimal(15, 4)
+  remarks         String?                    @db.VarChar(300)
+  status          MeasurementStatus          @default(DRAFT)
   createdById     String?
   verifiedById    String?
-  clientSyncId    String?           @unique
-  createdAt       DateTime          @default(now())
+  clientSyncId    String?                    @unique
+  createdAt       DateTime                   @default(now())
 
-  project         Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  boqItem         BoqItem           @relation(fields: [boqItemId], references: [id], onDelete: Cascade)
-  raBill          RaBill?           @relation(fields: [raBillId], references: [id], onDelete: SetNull)
-  report          DailySiteReport?  @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  project         Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  boqItem         BoqItem                    @relation(fields: [boqItemId], references: [id], onDelete: Cascade)
+  raBill          RaBill?                    @relation(fields: [raBillId], references: [id], onDelete: SetNull)
+  report          DailySiteReport?           @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  photoEvidence   MeasurementPhotoEvidence[]
 
   @@index([projectId, boqItemId, measurementDate])
   @@index([raBillId])
+}
+
+model MeasurementPhotoEvidence {
+  id            String           @id @default(uuid())
+  projectId     String
+  measurementId String
+  attachmentId  String
+  annotation    String?          @db.VarChar(500)
+  attachedById  String?
+  createdAt     DateTime         @default(now())
+
+  project       Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  measurement   MeasurementEntry @relation(fields: [measurementId], references: [id], onDelete: Cascade)
+  attachment    MediaAttachment  @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  attachedBy    User?            @relation("EvidenceAttacher", fields: [attachedById], references: [id], onDelete: SetNull)
+
+  @@unique([measurementId, attachmentId])
+  @@index([projectId, measurementId])
+  @@index([projectId, attachmentId])
 }
 
 // ============================================================

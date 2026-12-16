@@ -4,6 +4,7 @@ import { ExpenseType, PaymentStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -113,6 +114,23 @@ router.post(
   async (req, res) => {
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof createExpenseSchema>;
+
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
+    if (body.vendorId) {
+      const vendor = await prisma.vendor.findFirst({
+        where: { id: body.vendorId, projectId },
+        select: { id: true },
+      });
+      if (!vendor) {
+        res.status(400).json({ success: false, error: 'Selected vendor does not belong to this project.' });
+        return;
+      }
+    }
 
     const expense = await prisma.projectExpense.create({
       data: {

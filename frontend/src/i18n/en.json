@@ -16,7 +16,7 @@
   "nav": {
     "projects": "Projects",
     "companyPool": "Company Pool",
-    "boq": "BOQ & Templates",
+    "boq": "BOQ",
     "siteReports": "Site Reports",
     "measurements": "Measurements",
     "billing": "RA Billing",
@@ -78,11 +78,18 @@
     "workDone": "Work Done Today",
     "notes": "Site Notes / Voice Input",
     "voiceDictate": "Speak Note",
+    "stopListening": "Stop Listening",
+    "speechLang": "Speech Language",
     "photoAttach": "Add Site Photo",
     "voiceAttach": "Add Voice Note",
     "saveDraft": "Save Draft",
     "submitReport": "Submit Report",
-    "approve": "Approve"
+    "approve": "Approve",
+    "dailyReportTab": "Daily Report & Capture",
+    "photoGalleryTab": "Historical Photo Gallery",
+    "reopenDraft": "Reopen Draft",
+    "downloadOriginal": "Download Original",
+    "attachToMeasurement": "Reference in Measurement Book"
   },
   "measurements": {
     "title": "Digital Measurement Book",
@@ -93,7 +100,8 @@
     "breadth": "Breadth",
     "depth": "Depth",
     "quantity": "Computed Qty",
-    "verify": "Verify"
+    "verify": "Verify",
+    "photoEvidence": "Visual Evidence"
   },
   "billing": {
     "title": "Running Account (RA) Bills",

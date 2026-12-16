@@ -268,9 +268,17 @@ router.post(
       prevMap.set(p.boqItemId, (prevMap.get(p.boqItemId) ?? 0) + Number(p.qtyThisBill));
     }
 
+    const missingBoq = body.items.find((input) => !boqMap.has(input.boqItemId));
+    if (missingBoq) {
+      res.status(400).json({
+        success: false,
+        error: `BOQ item ${missingBoq.boqItemId} not found in this project.`,
+      });
+      return;
+    }
+
     const calcLines = body.items.map((input) => {
-      const boq = boqMap.get(input.boqItemId);
-      if (!boq) throw new Error(`BOQ item ${input.boqItemId} not found in project`);
+      const boq = boqMap.get(input.boqItemId)!;
       return {
         boqItemId: boq.id,
         plannedQuantity: Number(boq.plannedQuantity),
@@ -280,6 +288,21 @@ router.post(
         isNonBoq: boq.isNonBoq,
       };
     });
+
+    const allMeasurementIds = Array.from(new Set(body.items.flatMap((i) => i.measurementIds ?? [])));
+    if (allMeasurementIds.length > 0) {
+      const foundMeasurements = await prisma.measurementEntry.findMany({
+        where: { id: { in: allMeasurementIds }, projectId },
+        select: { id: true },
+      });
+      if (foundMeasurements.length !== allMeasurementIds.length) {
+        res.status(400).json({
+          success: false,
+          error: 'One or more linked measurements do not belong to this project.',
+        });
+        return;
+      }
+    }
 
     const summary = calculateRaBillTotals(calcLines, {
       taxMode: config?.taxMode ?? 'INTRA_STATE',
@@ -304,8 +327,6 @@ router.post(
     });
     const raNumber = body.raNumber ?? (lastBill?.raNumber ?? 0) + 1;
     const raCode = body.raCode ?? `RA-${String(raNumber).padStart(2, '0')}`;
-
-    const allMeasurementIds = body.items.flatMap((i) => i.measurementIds ?? []);
 
     const created = await prisma.$transaction(async (tx) => {
       const bill = await tx.raBill.create({

@@ -10,6 +10,7 @@ import {
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { computeEvmMetrics } from './analyticsEngine';
@@ -38,6 +39,11 @@ router.post(
   async (req, res) => {
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof scheduleSchema>;
+    const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
     const start = new Date(body.periodStart);
     const end = new Date(body.periodEnd);
 
