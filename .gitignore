@@ -18,6 +18,8 @@ test-results/
 
 # Runtime Uploads & Logs
 backend/uploads/
+backend/.local-pgdata/
+pgdata/
 *.log
 *.tmp
 

@@ -13,30 +13,66 @@ BillX V3 is a full-stack, mobile-first, bilingual (**English + Tamil**), offline
 - **Frontend (`frontend/`)**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Recharts + `i18next` (`en`/`ta`) + `vite-plugin-pwa` + `dexie` IndexedDB.
 - **Migration (`migration/`)**: Non-destructive V2 MariaDB SQL dump ETL (`migrate_v2_to_v3.ts`) & batch rollback (`rollback_v2_migration.ts`).
 
-## Local Setup
+## Local Setup (Quick Start — No External PostgreSQL Required)
 
-1. Start PostgreSQL (via local service or `docker-compose up -d db`).
-2. Configure `backend/.env` (see `backend/.env.example`):
+You can run BillX V3 completely locally using **Node.js 20+** and the built-in embedded PostgreSQL (`PGlite`) server, or with Docker/external PostgreSQL 16.
+
+### Option A: Zero-Install Embedded PostgreSQL (Recommended for Quick Local Run)
+
+1. **Terminal 1 — Setup & Start Local Database** (applies all Prisma migrations automatically):
    ```bash
    cd backend
    npm install
-   npx prisma migrate deploy
-   npx prisma generate
+   npm run setup:local
+   npm run db:local
+   ```
+   *(Keep Terminal 1 running. It stores local DB files in `backend/.local-pgdata/` and listens on `127.0.0.1:5433`.)*
+
+2. **Terminal 2 — Generate Prisma Client, Seed Data & Start Backend API**:
+   ```bash
+   cd backend
+   npm run prisma:generate
    npm run prisma:seed
    npm run dev
    ```
-3. Start the frontend:
+   *(API runs at `http://localhost:5000`.)*
+
+3. **Terminal 3 — Start Frontend Web App**:
    ```bash
    cd frontend
    npm install
    npm run dev
    ```
+   Open **`http://localhost:5173/`** in your browser.
 
-### Seeded Demo Accounts (Password: `Password@123`)
-- Admin: `admin@billxv3.com`
-- Project Manager: `pm@billxv3.com`
-- Site Engineer: `engineer@billxv3.com`
-- Investor: `investor@billxv3.com`
+---
+
+### Option B: Docker Compose / External PostgreSQL 16
+
+1. Start PostgreSQL via `docker compose up -d postgres` (or point `backend/.env` from `backend/.env.example` to your PostgreSQL server on port `5432`).
+2. Run backend setup & start:
+   ```bash
+   cd backend
+   npm install
+   npx prisma migrate deploy
+   npm run prisma:generate
+   npm run prisma:seed
+   npm run dev
+   ```
+3. Start frontend (`cd frontend && npm install && npm run dev`).
+
+### Seeded Demo Accounts & Data (Password: `Password@123`)
+- **Admin** (access to all seeded projects): `admin@billxv3.com`
+- **Project Manager** (scoped to `NH-45-BYPASS`): `pm@billxv3.com`
+- **Site Engineer** (scoped to `NH-45-BYPASS`, Tamil UI default): `engineer@billxv3.com`
+- **Investor** (read-only + billing approvals): `investor@billxv3.com`
+
+**Seeded Projects & Modules (`npm run prisma:seed`)**:
+- `NH-45-BYPASS` (`ROADS`) — 8 Baseline BOQ items, schedules, sample DSR + work entry
+- `MED-BLD-02` (`BUILDINGS`) — 4 Baseline BOQ items, schedules, sample DSR + work entry
+- `Thuraiyur_001` (`BRIDGES`) — Empty BOQ project for testing fresh BOQ creation
+- Central Warehouse pool stock (`CEM-OPC53`), 10 Company Lorries (`LOR-001`..`LOR-010`), and sample worker (`WRK-001`)
+- Ready-to-upload Excel test files are included under `sample_data/`!
 
 ## Verification Commands
 
