@@ -677,6 +677,15 @@ async function seed() {
     },
   });
 
+  // Ensure core Admin governance permissions cannot remain locked out in RolePermission overrides
+  await prisma.rolePermission.deleteMany({
+    where: {
+      role: UserRole.ADMIN,
+      permission: { in: ['admin:users:manage', 'admin:roles:manage', 'admin:orgs:manage'] },
+      allowed: false,
+    },
+  });
+
   console.log('Seed completed cleanly.');
 }
 

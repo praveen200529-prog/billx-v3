@@ -153,6 +153,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
   ]),
 };
 
+export const PROTECTED_ADMIN_PERMISSIONS: ReadonlySet<Permission> = new Set([
+  PERMISSIONS.ADMIN_USERS_MANAGE,
+  PERMISSIONS.ADMIN_ROLES_MANAGE,
+  PERMISSIONS.ADMIN_ORGS_MANAGE,
+]);
+
 export function hasDefaultPermission(role: UserRole, permission: Permission): boolean {
   return DEFAULT_ROLE_PERMISSIONS[role]?.has(permission) ?? false;
 }
