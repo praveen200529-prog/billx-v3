@@ -21,6 +21,7 @@ enum OrgType {
 
 enum UserRole {
   ADMIN
+  STOREKEEPER
   PROJECT_MANAGER
   SITE_ENGINEER
   INVESTOR
@@ -259,6 +260,9 @@ model User {
   boqVersions         BoqVersion[]
   uploadedAttachments MediaAttachment[]          @relation("AttachmentUploader")
   measurementEvidence MeasurementPhotoEvidence[] @relation("EvidenceAttacher")
+  createdMaterials    Material[]                 @relation("MaterialCreator")
+  approvedLedgers     MaterialStockLedger[]      @relation("LedgerApprover")
+  issuedEquipment     EquipmentAssignment[]      @relation("EquipmentIssuer")
 
   @@index([organizationId])
 }
@@ -371,6 +375,7 @@ model Project {
   expenses            ProjectExpense[]
   auditLogs           AuditLog[]
   measurementEvidence MeasurementPhotoEvidence[]
+  warehouses          WarehouseLocation[]
 }
 
 model ProjectBillingConfig {
@@ -623,6 +628,7 @@ model DailySiteReport {
   attachments     MediaAttachment[]
   measurements    MeasurementEntry[]
   manpowerLogs    ManpowerLog[]
+  stockMovements  MaterialStockLedger[] @relation("DsrStockMovements")
 
   @@index([projectId, reportDate])
 }
@@ -844,50 +850,150 @@ model RaBillApproval {
 // PHASE 2: INVENTORY, PROCUREMENT & STORES
 // ============================================================
 
-model Vendor {
-  id            String               @id @default(uuid())
-  projectId     String
-  name          String               @db.VarChar(200)
-  gstNumber     String?              @db.VarChar(20)
-  panNumber     String?              @db.VarChar(20)
-  contactPerson String?              @db.VarChar(150)
-  phone         String?              @db.VarChar(20)
-  email         String?              @db.VarChar(150)
-  address       String?
-  createdAt     DateTime             @default(now())
+model UnitOfMeasurement {
+  id        String   @id @default(uuid())
+  code      String   @unique @db.VarChar(30)
+  name      String   @db.VarChar(100)
+  nameTa    String?  @db.VarChar(100)
+  category  String   @default("GENERAL") @db.VarChar(60)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
 
-  project       Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  rateHistory   MaterialRateHistory[]
-  purchaseOrders PurchaseOrder[]
-  grns          GoodsReceiptNote[]
-  expenses      ProjectExpense[]
+model MaterialCategory {
+  id          String   @id @default(uuid())
+  code        String   @unique @db.VarChar(50)
+  name        String   @unique @db.VarChar(100)
+  nameTa      String?  @db.VarChar(100)
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+model GstSlab {
+  id        String   @id @default(uuid())
+  name      String   @unique @db.VarChar(80)
+  hsnSacCode String? @db.VarChar(20)
+  gstPct    Decimal  @db.Decimal(5, 2)
+  cgstPct   Decimal  @db.Decimal(5, 2)
+  sgstPct   Decimal  @db.Decimal(5, 2)
+  igstPct   Decimal  @db.Decimal(5, 2)
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model WarehouseLocation {
+  id           String                @id @default(uuid())
+  projectId    String?
+  code         String                @unique @db.VarChar(50)
+  name         String                @db.VarChar(160)
+  nameTa       String?               @db.VarChar(160)
+  locationType String                @default("CENTRAL") @db.VarChar(30)
+  address      String?
+  city         String?               @db.VarChar(100)
+  state        String?               @db.VarChar(100)
+  isActive     Boolean               @default(true)
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  project            Project?              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  materials          Material[]            @relation("MaterialDefaultWarehouse")
+  ledgerSources      MaterialStockLedger[] @relation("LedgerSourceWarehouse")
+  ledgerDestinations MaterialStockLedger[] @relation("LedgerDestWarehouse")
+  purchaseOrders     PurchaseOrder[]
+  grns               GoodsReceiptNote[]
+  equipment          Equipment[]           @relation("EquipmentCurrentWarehouse")
+  equipDispatches    EquipmentAssignment[] @relation("EquipSourceWarehouse")
+
+  @@index([projectId, isActive])
+}
+
+model Vendor {
+  id               String                  @id @default(uuid())
+  projectId        String?
+  vendorCode       String?                 @db.VarChar(50)
+  name             String                  @db.VarChar(200)
+  gstNumber        String?                 @db.VarChar(20)
+  panNumber        String?                 @db.VarChar(20)
+  contactPerson    String?                 @db.VarChar(150)
+  phone            String?                 @db.VarChar(20)
+  email            String?                 @db.VarChar(150)
+  address          String?
+  state            String?                 @db.VarChar(100)
+  stateCode        String?                 @db.VarChar(10)
+  vendorType       String?                 @db.VarChar(60)
+  paymentTerms     String?                 @db.VarChar(120)
+  isActive         Boolean                 @default(true)
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @default(now()) @updatedAt
+
+  project          Project?                @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  rateHistory      MaterialRateHistory[]
+  purchaseOrders   PurchaseOrder[]
+  grns             GoodsReceiptNote[]
+  expenses         ProjectExpense[]
+  materialMappings MaterialVendorMapping[]
+  suppliedEquipment Equipment[]            @relation("EquipmentVendor")
 
   @@index([projectId])
+  @@index([name])
 }
 
 model Material {
-  id           String                    @id @default(uuid())
-  projectId    String?
-  code         String                    @db.VarChar(50)
-  name         String                    @db.VarChar(200)
-  nameTa       String?                   @db.VarChar(200)
-  category     String                    @db.VarChar(80)
-  unit         String                    @db.VarChar(20)
-  standardRate Decimal                   @default(0) @db.Decimal(15, 2)
-  reorderLevel Decimal                   @default(0) @db.Decimal(15, 3)
-  boqItemId    String?
-  createdAt    DateTime                  @default(now())
+  id                 String                    @id @default(uuid())
+  projectId          String?
+  code               String                    @db.VarChar(50)
+  name               String                    @db.VarChar(200)
+  nameTa             String?                   @db.VarChar(200)
+  category           String                    @db.VarChar(80)
+  description        String?
+  aliases            String?                   @db.VarChar(300)
+  unit               String                    @db.VarChar(20)
+  standardRate       Decimal                   @default(0) @db.Decimal(15, 2)
+  defaultGstRate     Decimal                   @default(18) @db.Decimal(5, 2)
+  hsnCode            String?                   @db.VarChar(20)
+  reorderLevel       Decimal                   @default(0) @db.Decimal(15, 3)
+  defaultWarehouseId String?
+  boqItemId          String?
+  isActive           Boolean                   @default(true)
+  createdById        String?
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @default(now()) @updatedAt
 
-  project      Project?                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  boqItem      BoqItem?                  @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
-  rateHistory  MaterialRateHistory[]
-  reqItems     PurchaseRequisitionItem[]
-  poItems      PurchaseOrderItem[]
-  grnItems     GrnItem[]
-  stockLedger  MaterialStockLedger[]
+  project            Project?                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  boqItem            BoqItem?                  @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
+  defaultWarehouse   WarehouseLocation?        @relation("MaterialDefaultWarehouse", fields: [defaultWarehouseId], references: [id], onDelete: SetNull)
+  createdBy          User?                     @relation("MaterialCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  rateHistory        MaterialRateHistory[]
+  reqItems           PurchaseRequisitionItem[]
+  poItems            PurchaseOrderItem[]
+  grnItems           GrnItem[]
+  stockLedger        MaterialStockLedger[]
+  vendorMappings     MaterialVendorMapping[]
 
   @@unique([projectId, code])
   @@index([code])
+  @@index([name])
+}
+
+model MaterialVendorMapping {
+  id            String   @id @default(uuid())
+  materialId    String
+  vendorId      String
+  preferredRate Decimal? @db.Decimal(15, 2)
+  leadTimeDays  Int?
+  isPreferred   Boolean  @default(true)
+  isActive      Boolean  @default(true)
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  material      Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  vendor        Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@unique([materialId, vendorId])
+  @@index([vendorId])
 }
 
 model MaterialRateHistory {
@@ -939,102 +1045,153 @@ model PurchaseRequisitionItem {
 
 model PurchaseOrder {
   id            String               @id @default(uuid())
-  projectId     String
+  projectId     String?
+  warehouseId   String?
   poNumber      String               @db.VarChar(60)
   vendorId      String
   requisitionId String?
   orderDate     DateTime             @db.Date
   expectedDate  DateTime?            @db.Date
   status        PurchaseOrderStatus  @default(ISSUED)
+  taxMode       TaxMode              @default(INTRA_STATE)
+  taxableAmount Decimal              @default(0) @db.Decimal(18, 2)
+  gstAmount     Decimal              @default(0) @db.Decimal(18, 2)
   totalAmount   Decimal              @default(0) @db.Decimal(18, 2)
+  remarks       String?
   createdById   String?
   createdAt     DateTime             @default(now())
 
-  project       Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project       Project?             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  warehouse     WarehouseLocation?   @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
   vendor        Vendor               @relation(fields: [vendorId], references: [id])
   requisition   PurchaseRequisition? @relation(fields: [requisitionId], references: [id], onDelete: SetNull)
   items         PurchaseOrderItem[]
   grns          GoodsReceiptNote[]
 
   @@unique([projectId, poNumber])
+  @@index([poNumber])
 }
 
 model PurchaseOrderItem {
-  id          String        @id @default(uuid())
-  poId        String
-  materialId  String
-  orderedQty  Decimal       @db.Decimal(15, 3)
-  unitRate    Decimal       @db.Decimal(15, 2)
-  totalAmount Decimal       @db.Decimal(18, 2)
+  id                  String        @id @default(uuid())
+  poId                String
+  materialId          String
+  itemCodeSnapshot    String?       @db.VarChar(60)
+  descriptionSnapshot String?
+  unitSnapshot        String?       @db.VarChar(30)
+  orderedQty          Decimal       @db.Decimal(15, 3)
+  unitRate            Decimal       @db.Decimal(15, 2)
+  gstRate             Decimal       @default(0) @db.Decimal(5, 2)
+  taxableAmount       Decimal       @default(0) @db.Decimal(18, 2)
+  gstAmount           Decimal       @default(0) @db.Decimal(18, 2)
+  totalAmount         Decimal       @db.Decimal(18, 2)
 
-  po          PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
-  material    Material      @relation(fields: [materialId], references: [id])
+  po                  PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  material            Material      @relation(fields: [materialId], references: [id])
 }
 
 model GoodsReceiptNote {
-  id           String        @id @default(uuid())
-  projectId    String
-  poId         String?
-  vendorId     String
-  grnNumber    String        @db.VarChar(60)
-  receivedDate DateTime      @db.Date
-  vehicleNo    String?       @db.VarChar(40)
-  challanNo    String?       @db.VarChar(60)
-  verifiedById String?
-  notes        String?
-  createdAt    DateTime      @default(now())
+  id            String             @id @default(uuid())
+  projectId     String?
+  warehouseId   String?
+  poId          String?
+  vendorId      String
+  grnNumber     String             @db.VarChar(60)
+  receiptType   String             @default("PROJECT_DIRECT") @db.VarChar(40)
+  receivedDate  DateTime           @db.Date
+  invoiceNumber String?            @db.VarChar(80)
+  invoiceDate   DateTime?          @db.Date
+  vehicleNo     String?            @db.VarChar(40)
+  challanNo     String?            @db.VarChar(60)
+  taxMode       TaxMode            @default(INTRA_STATE)
+  taxableAmount Decimal            @default(0) @db.Decimal(18, 2)
+  gstAmount     Decimal            @default(0) @db.Decimal(18, 2)
+  totalAmount   Decimal            @default(0) @db.Decimal(18, 2)
+  status        String             @default("POSTED") @db.VarChar(30)
+  verifiedById  String?
+  notes         String?
+  createdAt     DateTime           @default(now())
 
-  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  po           PurchaseOrder? @relation(fields: [poId], references: [id], onDelete: SetNull)
-  vendor       Vendor        @relation(fields: [vendorId], references: [id])
-  items        GrnItem[]
+  project       Project?           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  warehouse     WarehouseLocation? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  po            PurchaseOrder?     @relation(fields: [poId], references: [id], onDelete: SetNull)
+  vendor        Vendor             @relation(fields: [vendorId], references: [id])
+  items         GrnItem[]
 
   @@unique([projectId, grnNumber])
+  @@index([grnNumber])
 }
 
 model GrnItem {
-  id            String           @id @default(uuid())
-  grnId         String
-  materialId    String
-  orderedQty    Decimal          @default(0) @db.Decimal(15, 3)
-  deliveredQty  Decimal          @db.Decimal(15, 3)
-  acceptedQty   Decimal          @db.Decimal(15, 3)
-  rejectedQty   Decimal          @default(0) @db.Decimal(15, 3)
-  qualityStatus QualityStatus    @default(ACCEPTED)
-  unitRate      Decimal          @db.Decimal(15, 2)
-  remarks       String?
+  id                  String           @id @default(uuid())
+  grnId               String
+  materialId          String
+  itemCodeSnapshot    String?          @db.VarChar(60)
+  descriptionSnapshot String?
+  unitSnapshot        String?          @db.VarChar(30)
+  orderedQty          Decimal          @default(0) @db.Decimal(15, 3)
+  deliveredQty        Decimal          @db.Decimal(15, 3)
+  acceptedQty         Decimal          @db.Decimal(15, 3)
+  rejectedQty         Decimal          @default(0) @db.Decimal(15, 3)
+  qualityStatus       QualityStatus    @default(ACCEPTED)
+  unitRate            Decimal          @db.Decimal(15, 2)
+  gstRate             Decimal          @default(0) @db.Decimal(5, 2)
+  taxableAmount       Decimal          @default(0) @db.Decimal(18, 2)
+  gstAmount           Decimal          @default(0) @db.Decimal(18, 2)
+  totalAmount         Decimal          @default(0) @db.Decimal(18, 2)
+  batchNo             String?          @db.VarChar(80)
+  remarks             String?
 
-  grn           GoodsReceiptNote @relation(fields: [grnId], references: [id], onDelete: Cascade)
-  material      Material         @relation(fields: [materialId], references: [id])
+  grn                 GoodsReceiptNote @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  material            Material         @relation(fields: [materialId], references: [id])
 }
 
 model MaterialStockLedger {
-  id                    String               @id @default(uuid())
-  projectId             String?
-  fromProjectId         String?
-  toProjectId           String?
-  materialId            String
-  boqItemId             String?
-  movementType          StockMovementType
-  quantityDelta         Decimal              @db.Decimal(15, 3)
-  unitRate              Decimal              @default(0) @db.Decimal(15, 2)
-  totalCost             Decimal              @default(0) @db.Decimal(18, 2)
-  referenceType         String?              @db.VarChar(50)
-  referenceId           String?              @db.VarChar(100)
-  reversedTransactionId String?              @unique
-  isReversed            Boolean              @default(false)
-  remarks               String?
-  recordedById          String?
-  occurredAt            DateTime             @default(now())
-  clientSyncId          String?              @unique
+  id                     String               @id @default(uuid())
+  projectId              String?
+  fromProjectId          String?
+  toProjectId            String?
+  warehouseId            String?
+  destinationWarehouseId String?
+  materialId             String
+  boqItemId              String?
+  reportId               String?
+  movementType           StockMovementType
+  voucherNumber          String?              @db.VarChar(60)
+  invoiceNumber          String?              @db.VarChar(80)
+  quantityDelta          Decimal              @db.Decimal(15, 3)
+  unitRate               Decimal              @default(0) @db.Decimal(15, 2)
+  gstRate                Decimal              @default(0) @db.Decimal(5, 2)
+  taxableAmount          Decimal              @default(0) @db.Decimal(18, 2)
+  gstAmount              Decimal              @default(0) @db.Decimal(18, 2)
+  totalCost              Decimal              @default(0) @db.Decimal(18, 2)
+  materialCodeSnapshot   String?              @db.VarChar(60)
+  materialNameSnapshot   String?              @db.VarChar(200)
+  unitSnapshot           String?              @db.VarChar(30)
+  condition              String?              @db.VarChar(40)
+  recipientName          String?              @db.VarChar(150)
+  referenceType          String?              @db.VarChar(50)
+  referenceId            String?              @db.VarChar(100)
+  reversedTransactionId  String?              @unique
+  isReversed             Boolean              @default(false)
+  remarks                String?
+  recordedById           String?
+  approvedById           String?
+  occurredAt             DateTime             @default(now())
+  clientSyncId           String?              @unique
 
-  project               Project?             @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  material              Material             @relation(fields: [materialId], references: [id])
-  boqItem               BoqItem?             @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
-  reversedTransaction   MaterialStockLedger? @relation("LedgerReversal", fields: [reversedTransactionId], references: [id], onDelete: SetNull)
-  reversalOf            MaterialStockLedger? @relation("LedgerReversal")
+  project                Project?             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  warehouse              WarehouseLocation?   @relation("LedgerSourceWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
+  destinationWarehouse   WarehouseLocation?   @relation("LedgerDestWarehouse", fields: [destinationWarehouseId], references: [id], onDelete: SetNull)
+  material               Material             @relation(fields: [materialId], references: [id])
+  boqItem                BoqItem?             @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
+  report                 DailySiteReport?     @relation("DsrStockMovements", fields: [reportId], references: [id], onDelete: SetNull)
+  approvedBy             User?                @relation("LedgerApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  reversedTransaction    MaterialStockLedger? @relation("LedgerReversal", fields: [reversedTransactionId], references: [id], onDelete: SetNull)
+  reversalOf             MaterialStockLedger? @relation("LedgerReversal")
 
   @@index([projectId, materialId, occurredAt])
+  @@index([warehouseId, materialId, occurredAt])
 }
 
 // ============================================================
@@ -1044,20 +1201,38 @@ model MaterialStockLedger {
 model Equipment {
   id                   String                 @id @default(uuid())
   projectId            String?
+  currentWarehouseId   String?
+  vendorId             String?
   assetCode            String                 @db.VarChar(50)
   name                 String                 @db.VarChar(150)
+  category             String?                @db.VarChar(80)
+  brand                String?                @db.VarChar(100)
   make                 String?                @db.VarChar(100)
   model                String?                @db.VarChar(100)
+  registrationNumber   String?                @db.VarChar(60)
+  serialNumber         String?                @db.VarChar(80)
   capacity             String?                @db.VarChar(80)
   ownership            OwnershipType          @default(OWNED)
+  purchaseDate         DateTime?              @db.Date
+  purchaseValue        Decimal                @default(0) @db.Decimal(18, 2)
+  gstRate              Decimal                @default(18) @db.Decimal(5, 2)
   hourlyRate           Decimal                @default(0) @db.Decimal(12, 2)
+  meterType            String                 @default("HOURS") @db.VarChar(20)
   serviceIntervalHours Decimal                @default(250) @db.Decimal(10, 2)
   currentMeterHours    Decimal                @default(0) @db.Decimal(10, 2)
   nextServiceHours     Decimal                @default(250) @db.Decimal(10, 2)
+  warrantyExpiry       DateTime?              @db.Date
+  insuranceExpiry      DateTime?              @db.Date
+  documents            Json?
+  remarks              String?
+  isActive             Boolean                @default(true)
   status               EquipmentStatus        @default(ACTIVE)
   createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @default(now()) @updatedAt
 
   project              Project?               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  currentWarehouse     WarehouseLocation?     @relation("EquipmentCurrentWarehouse", fields: [currentWarehouseId], references: [id], onDelete: SetNull)
+  vendor               Vendor?                @relation("EquipmentVendor", fields: [vendorId], references: [id], onDelete: SetNull)
   assignments          EquipmentAssignment[]
   logs                 EquipmentLog[]
   maintenances         EquipmentMaintenance[]
@@ -1067,18 +1242,32 @@ model Equipment {
 }
 
 model EquipmentAssignment {
-  id           String    @id @default(uuid())
-  projectId    String
-  equipmentId  String
-  boqItemId    String?
-  assignedFrom DateTime  @db.Date
-  assignedTo   DateTime? @db.Date
-  operatorName String?   @db.VarChar(120)
-  status       String    @default("ACTIVE") @db.VarChar(30)
+  id                 String             @id @default(uuid())
+  projectId          String
+  equipmentId        String
+  boqItemId          String?
+  sourceWarehouseId  String?
+  allocationNumber   String?            @db.VarChar(60)
+  assignedFrom       DateTime           @db.Date
+  assignedTo         DateTime?          @db.Date
+  expectedReturnDate DateTime?          @db.Date
+  returnDate         DateTime?          @db.Date
+  startMeterReading  Decimal?           @db.Decimal(10, 2)
+  endMeterReading    Decimal?           @db.Decimal(10, 2)
+  returnCondition    String?            @db.VarChar(60)
+  damaged            Boolean            @default(false)
+  operatorName       String?            @db.VarChar(120)
+  issuedById         String?
+  receivedByName     String?            @db.VarChar(150)
+  remarks            String?
+  status             String             @default("ACTIVE") @db.VarChar(30)
+  createdAt          DateTime           @default(now())
 
-  project      Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  equipment    Equipment @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
-  boqItem      BoqItem?  @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  equipment          Equipment          @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  boqItem            BoqItem?           @relation(fields: [boqItemId], references: [id], onDelete: SetNull)
+  sourceWarehouse    WarehouseLocation? @relation("EquipSourceWarehouse", fields: [sourceWarehouseId], references: [id], onDelete: SetNull)
+  issuedBy           User?              @relation("EquipmentIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
 
   @@index([projectId, equipmentId])
 }
@@ -1111,23 +1300,27 @@ model EquipmentLog {
 }
 
 model EquipmentMaintenance {
-  id                 String           @id @default(uuid())
-  projectId          String
-  equipmentId        String
-  maintenanceType    MaintenanceType
-  serviceDate        DateTime         @db.Date
-  meterHoursAtService Decimal         @db.Decimal(10, 2)
-  nextDueHours       Decimal?         @db.Decimal(10, 2)
-  description        String
-  cost               Decimal          @default(0) @db.Decimal(14, 2)
-  performedBy        String?          @db.VarChar(150)
-  createdAt          DateTime         @default(now())
+  id                  String           @id @default(uuid())
+  projectId           String?
+  equipmentId         String
+  maintenanceType     MaintenanceType
+  serviceDate         DateTime         @db.Date
+  meterHoursAtService Decimal          @db.Decimal(10, 2)
+  nextDueHours        Decimal?         @db.Decimal(10, 2)
+  downtimeHours       Decimal          @default(0) @db.Decimal(8, 2)
+  description         String
+  cost                Decimal          @default(0) @db.Decimal(14, 2)
+  performedBy         String?          @db.VarChar(150)
+  status              String           @default("COMPLETED") @db.VarChar(30)
+  partsUsedNotes      String?
+  createdAt           DateTime         @default(now())
 
-  project            Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  equipment          Equipment        @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
-  partsUsed          SparePartUsage[]
+  project             Project?         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  equipment           Equipment        @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  partsUsed           SparePartUsage[]
 
   @@index([projectId, equipmentId])
+  @@index([equipmentId, serviceDate])
 }
 
 model SparePart {

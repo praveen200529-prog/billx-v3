@@ -201,7 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-slate-900 text-slate-100 border-r border-slate-800">
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 md:z-40 bg-slate-900 text-slate-100 border-r border-slate-800">
         <div className="p-5 border-b border-slate-800">
           <div className="text-xl font-bold tracking-tight text-amber-400">{t('app.name')}</div>
           <div className="text-xs text-slate-300 mt-0.5">{t('app.subtitle')}</div>
@@ -257,7 +257,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Column */}
       <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"

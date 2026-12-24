@@ -43,7 +43,9 @@ async function buildProjectSummary(projectId: string) {
       select: { poNumber: true, totalAmount: true, expectedDate: true },
     }),
     prisma.equipment.findMany({
-      where: { projectId },
+      where: {
+        OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
+      },
       select: { assetCode: true, name: true, currentMeterHours: true, nextServiceHours: true },
     }),
   ]);
@@ -56,7 +58,10 @@ async function buildProjectSummary(projectId: string) {
   const completionPct = plannedTotal > 0 ? r2((executedBasic / plannedTotal) * 100) : 0;
 
   const billedGross = raBills.reduce((s, b) => s + Number(b.grossAmount), 0);
-  const netReceivableTotal = raBills.reduce((s, b) => s + Number(b.certifiedAmount || b.netPayable), 0);
+  const netReceivableTotal = raBills.reduce(
+    (s, b) => s + (Number(b.certifiedAmount) > 0 ? Number(b.certifiedAmount) : Number(b.netPayable)),
+    0
+  );
   const totalReceived = raBills.reduce((s, b) => s + Number(b.paidAmount), 0);
   const pendingReceivables = Math.max(0, r2(netReceivableTotal - totalReceived));
 

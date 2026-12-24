@@ -36,6 +36,7 @@
   },
   "roles": {
     "ADMIN": "Admin",
+    "STOREKEEPER": "Storekeeper",
     "PROJECT_MANAGER": "Project Manager",
     "SITE_ENGINEER": "Site Engineer",
     "INVESTOR": "Investor",
@@ -126,9 +127,18 @@
   },
   "inventory": {
     "title": "Inventory & Procurement",
+    "dashboardTab": "Inventory Dashboard",
     "stockBalance": "Stock & Issues",
     "poGrn": "Purchase Orders & GRN",
     "vendorsLedger": "Vendors & Ledger",
+    "mastersTab": "Master Data",
+    "reportsTab": "Reports & Valuation",
+    "materialsIn": "Materials IN",
+    "materialsOut": "Materials OUT",
+    "transfers": "Material Transfers",
+    "returns": "Material Returns",
+    "consumption": "Site Consumption",
+    "bulkEntry": "Bulk Movement Entry",
     "recordMovement": "Issue / Receipt / Return / Waste",
     "reconcile": "Physical Stock Reconciliation",
     "allocated": "Allocated",
@@ -139,22 +149,31 @@
     "remaining": "Remaining",
     "discrepancy": "Discrepancy Alert",
     "undo": "Undo",
-    "reversed": "Reversed"
+    "reversed": "Reversed",
+    "redactedNotice": "Financial costs & valuation hidden for Storekeeper role"
   },
   "pool": {
     "title": "Company-Wide Resource Pool",
     "subtitle": "Central material store, shared fleet lorries/machinery, manpower & reversible ledger",
     "materialsTab": "Materials Pool",
+    "materialsInTab": "Central Materials IN",
+    "transfersTab": "Transfers & Bulk Allocate",
+    "mastersTab": "Master Data Setup",
     "fleetTab": "Fleet & Lorries",
     "workersTab": "Manpower Workers",
-    "ledgerTab": "Ledger & Undo"
+    "ledgerTab": "Ledger & Undo",
+    "reportsTab": "Inventory Reports"
   },
   "workspace": {
     "activeProject": "Active Project",
     "noProjectSelected": "All Projects / Select Workspace"
   },
   "fleet": {
-    "title": "Fleet, Machinery & Maintenance"
+    "title": "Fleet, Machinery & Maintenance",
+    "machineryIn": "Register / Machinery IN",
+    "dailyUsage": "Usage Logs & Bulk Entry",
+    "maintenance": "Maintenance & Repairs",
+    "returns": "Machinery Return"
   },
   "manpower": {
     "title": "Manpower & Direct Expenses"

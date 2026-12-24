@@ -9,6 +9,7 @@ export interface LedgerEntryLike {
   quantityDelta: number | string | { toString(): string };
   unitRate?: number | string | { toString(): string };
   totalCost?: number | string | { toString(): string };
+  condition?: string | null;
   isReversed?: boolean;
 }
 
@@ -18,6 +19,8 @@ export interface StockSummary {
   issuedQty: number;
   returnedQty: number;
   wastedQty: number;
+  transferredInQty: number;
+  transferredOutQty: number;
   reconciledDelta: number;
   currentStock: number;
   avgUnitRate: number;
@@ -45,6 +48,21 @@ export interface ProjectPoolMaterialSummary {
   remainingQty: number;
   deliveryDiscrepancyQty: number;
   hasDiscrepancyAlert: boolean;
+}
+
+export function computeTaxBreakdown(
+  quantity: number,
+  unitRate: number,
+  gstRate: number,
+  taxMode: 'INTRA_STATE' | 'INTER_STATE' = 'INTRA_STATE'
+) {
+  const taxableAmount = r2(Math.max(0, quantity) * Math.max(0, unitRate));
+  const gstAmount = r2((taxableAmount * Math.max(0, gstRate)) / 100);
+  const cgstAmount = taxMode === 'INTRA_STATE' ? r2(gstAmount / 2) : 0;
+  const sgstAmount = taxMode === 'INTRA_STATE' ? r2(gstAmount - cgstAmount) : 0;
+  const igstAmount = taxMode === 'INTER_STATE' ? gstAmount : 0;
+  const totalAmount = r2(taxableAmount + gstAmount);
+  return { taxableAmount, gstAmount, cgstAmount, sgstAmount, igstAmount, totalAmount };
 }
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -78,6 +96,8 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
   let issuedQty = 0;
   let returnedQty = 0;
   let wastedQty = 0;
+  let transferredInQty = 0;
+  let transferredOutQty = 0;
   let reconciledDelta = 0;
   let currentStock = 0;
   let inboundQty = 0;
@@ -116,6 +136,15 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
         wastedQty += Math.abs(delta);
         totalWastedCost += cost;
         break;
+      case 'TRANSFER':
+        if (delta >= 0) {
+          transferredInQty += delta;
+          inboundQty += delta;
+          inboundValue += cost;
+        } else {
+          transferredOutQty += Math.abs(delta);
+        }
+        break;
       case 'RECONCILIATION_ADJ':
         reconciledDelta += delta;
         break;
@@ -132,6 +161,8 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
     issuedQty: r3(issuedQty),
     returnedQty: r3(returnedQty),
     wastedQty: r3(wastedQty),
+    transferredInQty: r3(transferredInQty),
+    transferredOutQty: r3(transferredOutQty),
     reconciledDelta: r3(reconciledDelta),
     currentStock: r3(currentStock),
     avgUnitRate,
@@ -163,7 +194,13 @@ export function computeCompanyPoolSummary(entries: LedgerEntryLike[]): CompanyMa
     } else if (e.movementType === 'ALLOCATE') {
       allocatedOut += qty;
     } else if (e.movementType === 'RETURN' && e.fromProjectId && !e.toProjectId) {
-      returnedToCompany += qty;
+      const cond = (e.condition || '').toUpperCase();
+      if (cond !== 'DAMAGED' && cond !== 'REJECTED') {
+        returnedToCompany += qty;
+      }
+    } else if (e.movementType === 'TRANSFER') {
+      if (!e.fromProjectId && e.toProjectId) allocatedOut += qty;
+      else if (e.fromProjectId && !e.toProjectId) returnedToCompany += qty;
     } else if (!e.projectId && e.movementType === 'RECONCILIATION_ADJ') {
       reconciled += Number(e.quantityDelta) || 0;
     }
@@ -194,6 +231,8 @@ export function computeProjectPoolMaterialSummary(
   let consumedQty = 0;
   let returnedQty = 0;
   let wastedQty = 0;
+  let transferredInQty = 0;
+  let transferredOutQty = 0;
   let reconciledDelta = 0;
 
   for (const e of entries) {
@@ -224,6 +263,10 @@ export function computeProjectPoolMaterialSummary(
       case 'WASTE':
         if (e.projectId === projectId) wastedQty += absQty;
         break;
+      case 'TRANSFER':
+        if (e.toProjectId === projectId) transferredInQty += absQty;
+        if (e.fromProjectId === projectId) transferredOutQty += absQty;
+        break;
       case 'RECONCILIATION_ADJ':
         if (e.projectId === projectId) reconciledDelta += signed;
         break;
@@ -231,7 +274,9 @@ export function computeProjectPoolMaterialSummary(
   }
 
   const receivedQty = r3(directReceivedQty + siteReceivedQty);
-  const remainingQty = r3(receivedQty - consumedQty - returnedQty - wastedQty + reconciledDelta);
+  const remainingQty = r3(
+    receivedQty + transferredInQty - consumedQty - returnedQty - wastedQty - transferredOutQty + reconciledDelta
+  );
   const deliveryDiscrepancyQty = allocatedQty > 0 ? r3(allocatedQty - siteReceivedQty) : 0;
 
   return {
@@ -244,6 +289,21 @@ export function computeProjectPoolMaterialSummary(
     remainingQty,
     deliveryDiscrepancyQty,
     hasDiscrepancyAlert: Math.abs(deliveryDiscrepancyQty) > 0.001,
+  };
+}
+
+export function computeProjectTransferTotals(entries: LedgerEntryLike[], projectId: string) {
+  let transferredInQty = 0;
+  let transferredOutQty = 0;
+  for (const e of entries) {
+    if (e.isReversed || e.movementType !== 'TRANSFER') continue;
+    const absQty = Math.abs(Number(e.quantityDelta) || 0);
+    if (e.toProjectId === projectId) transferredInQty += absQty;
+    if (e.fromProjectId === projectId) transferredOutQty += absQty;
+  }
+  return {
+    transferredInQty: r3(transferredInQty),
+    transferredOutQty: r3(transferredOutQty),
   };
 }
 

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api/client';
 
-export type UserRole = 'ADMIN' | 'PROJECT_MANAGER' | 'SITE_ENGINEER' | 'INVESTOR' | 'FINANCIER';
+export type UserRole = 'ADMIN' | 'STOREKEEPER' | 'PROJECT_MANAGER' | 'SITE_ENGINEER' | 'INVESTOR' | 'FINANCIER';
 
 export interface AuthUser {
   id: string;

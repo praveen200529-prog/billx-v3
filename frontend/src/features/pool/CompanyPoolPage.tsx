@@ -9,10 +9,21 @@ import {
   Wrench,
   CheckCircle2,
   ArrowRightLeft,
+  LayoutDashboard,
+  PackageCheck,
+  Database,
+  BarChart3,
+  Lock,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
+import { SearchableSelect } from '../../components/SearchableSelect';
+import { InventoryDashboardPanel } from '../inventory/InventoryDashboardPanel';
+import { MaterialsInPanel } from '../inventory/MaterialsInPanel';
+import { InventoryMastersPanel } from '../inventory/InventoryMastersPanel';
+import { InventoryReportsPanel } from '../inventory/InventoryReportsPanel';
+import { PoolMachineryActionsPanel, PoolTransfersPanel } from './PoolSubPanels';
 
 interface PoolMaterialRow {
   id: string;
@@ -21,13 +32,13 @@ interface PoolMaterialRow {
   nameTa: string | null;
   category: string;
   unit: string;
-  standardRate: number;
+  standardRate: number | null;
   reorderLevel: number;
   companyPurchasedQty: number;
   totalAllocatedOutQty: number;
   returnedToCompanyQty: number;
   companyRemainingQty: number;
-  avgUnitRate: number;
+  avgUnitRate: number | null;
   lowStock: boolean;
 }
 
@@ -39,7 +50,8 @@ interface PoolEquipmentRow {
   model: string | null;
   capacity: string | null;
   ownership: string;
-  hourlyRate: number;
+  hourlyRate: number | null;
+  currentMeterHours?: number;
   status: string;
   activeAllocation?: {
     id: string;
@@ -98,9 +110,12 @@ interface ProjectOption {
 
 export function CompanyPoolPage() {
   const { t, i18n } = useTranslation();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  const financialRedacted = user?.role === 'STOREKEEPER' && !can('inventory:valuation:read');
 
-  const [tab, setTab] = useState<'materials' | 'fleet' | 'workers' | 'ledger'>('materials');
+  const [tab, setTab] = useState<
+    'dashboard' | 'materials' | 'materials-in' | 'transfers' | 'fleet' | 'workers' | 'masters' | 'ledger' | 'reports'
+  >('materials');
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [materials, setMaterials] = useState<PoolMaterialRow[]>([]);
   const [equipment, setEquipment] = useState<PoolEquipmentRow[]>([]);
@@ -368,6 +383,18 @@ export function CompanyPoolPage() {
     }
   };
 
+  const handleReleaseWorker = async (workerId: string) => {
+    setError('');
+    setSuccess('');
+    try {
+      await api.post(`/pool/workers/${workerId}/release`);
+      setSuccess('Worker released back to Company Manpower Pool.');
+      await loadAll();
+    } catch (err: unknown) {
+      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to release worker.');
+    }
+  };
+
   const handleReverseTransaction = async (txId: string) => {
     setError('');
     setSuccess('');
@@ -386,6 +413,13 @@ export function CompanyPoolPage() {
         <h1 className="text-2xl font-bold text-slate-900">{t('pool.title')}</h1>
         <p className="text-sm text-slate-600 mt-0.5">{t('pool.subtitle')}</p>
       </div>
+
+      {financialRedacted && (
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
+          <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{t('inventory.redactedNotice')}</span>
+        </div>
+      )}
 
       {/* Fleet Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -414,16 +448,40 @@ export function CompanyPoolPage() {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
+          onClick={() => setTab('dashboard')}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'dashboard' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <LayoutDashboard className="w-4 h-4" aria-hidden="true" />
+          <span>{t('inventory.dashboardTab')}</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('materials')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${tab === 'materials' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'materials' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
         >
           <Boxes className="w-4 h-4" aria-hidden="true" />
           <span>{t('pool.materialsTab')}</span>
         </button>
         <button
           type="button"
+          onClick={() => setTab('materials-in')}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'materials-in' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <PackageCheck className="w-4 h-4" aria-hidden="true" />
+          <span>{t('pool.materialsInTab')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('transfers')}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'transfers' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <ArrowRightLeft className="w-4 h-4" aria-hidden="true" />
+          <span>{t('pool.transfersTab')}</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('fleet')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${tab === 'fleet' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'fleet' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
         >
           <Truck className="w-4 h-4" aria-hidden="true" />
           <span>{t('pool.fleetTab')}</span>
@@ -431,23 +489,45 @@ export function CompanyPoolPage() {
         <button
           type="button"
           onClick={() => setTab('workers')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${tab === 'workers' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'workers' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
         >
           <Users className="w-4 h-4" aria-hidden="true" />
           <span>{t('pool.workersTab')}</span>
         </button>
         <button
           type="button"
+          onClick={() => setTab('masters')}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'masters' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <Database className="w-4 h-4" aria-hidden="true" />
+          <span>{t('pool.mastersTab')}</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('ledger')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${tab === 'ledger' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'ledger' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
         >
           <RotateCcw className="w-4 h-4" aria-hidden="true" />
           <span>{t('pool.ledgerTab')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('reports')}
+          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'reports' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <BarChart3 className="w-4 h-4" aria-hidden="true" />
+          <span>{t('pool.reportsTab')}</span>
         </button>
       </div>
 
       {error && <FormAlert type="error" message={error} />}
       {success && <FormAlert type="success" message={success} />}
+
+      {tab === 'dashboard' && <InventoryDashboardPanel />}
+      {tab === 'materials-in' && <MaterialsInPanel onPosted={loadAll} />}
+      {tab === 'transfers' && <PoolTransfersPanel materials={materials} projects={projects} onCompleted={loadAll} />}
+      {tab === 'masters' && <InventoryMastersPanel onChanged={loadAll} />}
+      {tab === 'reports' && <InventoryReportsPanel />}
 
       {tab === 'materials' && (
         <div className="space-y-6">
@@ -500,17 +580,22 @@ export function CompanyPoolPage() {
                   <span>Allocate Material to Project</span>
                 </h2>
                 <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="pool-alloc-mat" className="block text-xs font-semibold text-slate-700 mb-1">Pool Material</label>
-                    <select id="pool-alloc-mat" value={allocMatForm.materialId} onChange={(e) => setAllocMatForm({ ...allocMatForm, materialId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
-                      {materials.map((m) => (
-                        <option key={m.id} value={m.id}>{m.code} (Rem: {m.companyRemainingQty} {m.unit})</option>
-                      ))}
-                    </select>
-                  </div>
+                  <SearchableSelect
+                    id="pool-alloc-mat"
+                    label="Pool Material"
+                    placeholder="Search pool material..."
+                    value={allocMatForm.materialId}
+                    onChange={(val) => setAllocMatForm({ ...allocMatForm, materialId: val })}
+                    options={materials.map((m) => ({
+                      value: m.id,
+                      code: m.code,
+                      label: m.name,
+                      subtitle: `Rem: ${m.companyRemainingQty} ${m.unit}`,
+                    }))}
+                  />
                   <div>
                     <label htmlFor="pool-alloc-proj" className="block text-xs font-semibold text-slate-700 mb-1">Target Project</label>
-                    <select id="pool-alloc-proj" value={allocMatForm.projectId} onChange={(e) => setAllocMatForm({ ...allocMatForm, projectId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+                    <select id="pool-alloc-proj" value={allocMatForm.projectId} onChange={(e) => setAllocMatForm({ ...allocMatForm, projectId: e.target.value })} className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm">
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>{p.code} — {p.name}</option>
                       ))}
@@ -616,7 +701,9 @@ export function CompanyPoolPage() {
                       <td className="p-3 font-mono text-xs font-bold">{eq.assetCode}</td>
                       <td className="p-3">
                         <div className="font-semibold text-slate-900">{eq.name}</div>
-                        <div className="text-xs text-slate-500">{eq.capacity || eq.ownership} · ₹{eq.hourlyRate}/hr</div>
+                        <div className="text-xs text-slate-500">
+                          {eq.capacity || eq.ownership} · {financialRedacted || eq.hourlyRate === null ? 'Rate REDACTED' : `₹${eq.hourlyRate}/hr`}
+                        </div>
                       </td>
                       <td className="p-3">
                         <StatusBadge
@@ -730,6 +817,10 @@ export function CompanyPoolPage() {
               </form>
             </div>
           )}
+
+          {can('fleet:manage') && (
+            <PoolMachineryActionsPanel equipment={equipment} onCompleted={loadAll} />
+          )}
         </div>
       )}
 
@@ -755,11 +846,24 @@ export function CompanyPoolPage() {
                       <td className="p-3">{w.skill}</td>
                       <td className="p-3 text-right font-mono">₹{Number(w.dailyWageRate).toLocaleString('en-IN')}</td>
                       <td className="p-3 text-xs">
-                        {w.allocations?.[0]?.project ? (
-                          <StatusBadge label={`${w.allocations[0].project.code} (${w.allocations[0].assignedTask || 'Active'})`} tone="amber" />
-                        ) : (
-                          <StatusBadge label={w.status} tone="emerald" />
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {w.allocations?.[0]?.project ? (
+                            <>
+                              <StatusBadge label={`${w.allocations[0].project.code} (${w.allocations[0].assignedTask || 'Active'})`} tone="amber" />
+                              {can('manpower:log') && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReleaseWorker(w.id)}
+                                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                                >
+                                  Release
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <StatusBadge label={w.status} tone="emerald" />
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
